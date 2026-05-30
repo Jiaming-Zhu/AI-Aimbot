@@ -22,7 +22,7 @@ $HumanoidBest = "$Root\training\runs\humanoid_pretrain_$ImgSize\weights\best.pt"
 $ApexBaselineBest = "$Root\training\runs\apex_baseline_$ImgSize\weights\best.pt"
 $env:PYTHONIOENCODING = "utf-8"
 $OutputEncoding = [System.Text.UTF8Encoding]::new()
-$PlannedCommandCount = 0
+$PlannedCommands = @()
 
 function Assert-Exists($Path, $Description) {
   if (-not (Test-Path -LiteralPath $Path)) {
@@ -49,24 +49,9 @@ function Resolve-YoloExe() {
   throw "yolo.exe for aimbot-train was not found. Set AIMBOT_TRAIN_YOLO to the full yolo.exe path."
 }
 
-function Invoke-YoloTrain($RunName, $ModelPath, $Epochs, $Patience, $ExtraArgs) {
+function Add-YoloTrainPlan($RunName, $ModelPath, $Epochs, $Patience, $ExtraArgs) {
   $YoloExe = Resolve-YoloExe
   $RunDir = "$Project\$RunName"
-  $script:PlannedCommandCount++
-
-  if (-not $DryRun) {
-    if (Test-Path -LiteralPath $RunDir -PathType Container) {
-      throw "Run directory already exists: $RunDir. Archive/delete it or choose a different run name before retrying."
-    }
-    Assert-Exists $ModelPath "Model"
-  } elseif (-not (Test-Path -LiteralPath $ModelPath)) {
-    Write-Host "DryRun planned model path may be produced by an earlier stage: $ModelPath"
-  }
-
-  Assert-Exists $ApexData "APEX data config"
-  if (-not $DryRun) {
-    New-Item -ItemType Directory -Force -Path $Project | Out-Null
-  }
 
   $args = @(
     "detect", "train",
@@ -91,21 +76,50 @@ function Invoke-YoloTrain($RunName, $ModelPath, $Epochs, $Patience, $ExtraArgs) 
     "cache=disk"
   ) + $ExtraArgs
 
-  Write-Host "$YoloExe $($args -join ' ')"
-
-  if ($DryRun) {
-    return
-  }
-
-  & $YoloExe @args
-  if ($LASTEXITCODE -ne 0) {
-    throw "YOLO train failed with exit code $LASTEXITCODE"
+  $script:PlannedCommands += [pscustomobject]@{
+    RunName = $RunName
+    RunDir = $RunDir
+    ModelPath = $ModelPath
+    Epochs = $Epochs
+    Patience = $Patience
+    Args = $args
+    CommandText = "$YoloExe $($args -join ' ')"
+    YoloExe = $YoloExe
   }
 }
 
-function Assert-CommandsPlanned() {
-  if ($PlannedCommandCount -eq 0) {
+function Invoke-PlannedCommands() {
+  if ($PlannedCommands.Count -eq 0) {
     throw "No training commands were selected for Experiment '$Experiment' and Stage '$Stage'. Choose a valid experiment/stage combination before retrying."
+  }
+
+  Assert-Exists $ApexData "APEX data config"
+
+  if ($DryRun) {
+    foreach ($command in $PlannedCommands) {
+      if (-not (Test-Path -LiteralPath $command.ModelPath)) {
+        Write-Host "DryRun planned model path may be produced by an earlier stage: $($command.ModelPath)"
+      }
+      Write-Host $command.CommandText
+    }
+    return
+  }
+
+  foreach ($command in $PlannedCommands) {
+    if (Test-Path -LiteralPath $command.RunDir -PathType Container) {
+      throw "Run directory already exists: $($command.RunDir). Archive/delete it or choose a different run name before retrying."
+    }
+  }
+
+  New-Item -ItemType Directory -Force -Path $Project | Out-Null
+
+  foreach ($command in $PlannedCommands) {
+    Assert-Exists $command.ModelPath "Model"
+    Write-Host $command.CommandText
+    & $command.YoloExe @($command.Args)
+    if ($LASTEXITCODE -ne 0) {
+      throw "YOLO train failed with exit code $LASTEXITCODE"
+    }
   }
 }
 
@@ -188,35 +202,35 @@ $PolishArgs = @(
 
 function Run-HpreTwoStage() {
   if ($Stage -eq "stage1" -or $Stage -eq "all") {
-    Invoke-YoloTrain "hpre_yolo11s_${ImgSize}_stage1" $HumanoidBest 12 8 $Stage1Args
+    Add-YoloTrainPlan "hpre_yolo11s_${ImgSize}_stage1" $HumanoidBest 12 8 $Stage1Args
   }
 
   if ($Stage -eq "stage2" -or $Stage -eq "all") {
     $Stage1Best = "$Project\hpre_yolo11s_${ImgSize}_stage1\weights\best.pt"
-    Invoke-YoloTrain "hpre_yolo11s_${ImgSize}_stage2" $Stage1Best 70 18 $Stage2Args
+    Add-YoloTrainPlan "hpre_yolo11s_${ImgSize}_stage2" $Stage1Best 70 18 $Stage2Args
   }
 }
 
 function Run-CocoTwoStage() {
   if ($Stage -eq "stage1" -or $Stage -eq "all") {
-    Invoke-YoloTrain "coco_yolo11s_${ImgSize}_stage1" $BaseYolo11s 12 8 $Stage1Args
+    Add-YoloTrainPlan "coco_yolo11s_${ImgSize}_stage1" $BaseYolo11s 12 8 $Stage1Args
   }
 
   if ($Stage -eq "stage2" -or $Stage -eq "all") {
     $Stage1Best = "$Project\coco_yolo11s_${ImgSize}_stage1\weights\best.pt"
-    Invoke-YoloTrain "coco_yolo11s_${ImgSize}_stage2" $Stage1Best 70 18 $Stage2Args
+    Add-YoloTrainPlan "coco_yolo11s_${ImgSize}_stage2" $Stage1Best 70 18 $Stage2Args
   }
 }
 
 function Run-HpreDirect() {
   if ($Stage -eq "direct" -or $Stage -eq "all") {
-    Invoke-YoloTrain "hpre_yolo11s_${ImgSize}_direct" $HumanoidBest 80 20 $DirectArgs
+    Add-YoloTrainPlan "hpre_yolo11s_${ImgSize}_direct" $HumanoidBest 80 20 $DirectArgs
   }
 }
 
 function Run-BaselinePolish() {
   if ($Stage -eq "polish" -or $Stage -eq "all") {
-    Invoke-YoloTrain "apex_baseline_${ImgSize}_low_lr_polish" $ApexBaselineBest 30 10 $PolishArgs
+    Add-YoloTrainPlan "apex_baseline_${ImgSize}_low_lr_polish" $ApexBaselineBest 30 10 $PolishArgs
   }
 }
 
@@ -233,4 +247,4 @@ switch ($Experiment) {
   }
 }
 
-Assert-CommandsPlanned
+Invoke-PlannedCommands
