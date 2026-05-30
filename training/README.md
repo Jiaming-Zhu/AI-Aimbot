@@ -35,6 +35,19 @@ Recommended order:
 4. Run `coco_two_stage` as the schedule control.
 5. Run `hpre_direct` only if the first runs leave the freeze question unclear.
 
+Prerequisites:
+
+- `hpre_two_stage` requires `training/runs/humanoid_pretrain_640/weights/best.pt`.
+- `baseline_polish` requires `training/runs/apex_baseline_640/weights/best.pt`.
+- If these files do not exist, run or finish the baseline and humanoid pretrain stages first.
+
+Operational baseline evaluation:
+
+```powershell
+conda run -n aimbot-train python training/scripts/evaluate_apex_operational.py --model training/runs/apex_baseline_640/weights/best.pt --data training/config/apex_diwo.yaml --out-json training/reports/apex_baseline_640_operational_val.json --out-csv training/reports/apex_baseline_640_operational_val.csv
+conda run -n aimbot-train python training/scripts/compare_apex_candidates.py --baseline-run training/runs/apex_baseline_640 --candidate-runs training/runs/apex_baseline_640 --reports training/reports/apex_baseline_640_operational_val.json --out training/reports/apex_baseline_640_comparison.md
+```
+
 Dry-run commands:
 
 ```powershell
@@ -72,7 +85,7 @@ Do not deploy a model just because mAP is slightly higher. Deploy only if:
 - small-target recall improves or remains stable.
 - exported TensorRT FP16 behavior matches PyTorch validation closely.
 
-Most likely production winners:
+Current APEX-val candidates to test first:
 
 1. `apex_baseline_640_low_lr_polish`
 2. `coco_yolo11s_640_stage2`
