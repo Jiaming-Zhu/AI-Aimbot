@@ -167,13 +167,16 @@ def resolve_split_source(data_yaml_path, split):
         raise KeyError(f"Split '{split}' is not defined in {data_yaml_path}")
 
     split_value = data[split]
-    base_path = Path(data.get("path", data_yaml_path.parent))
+    yaml_dir = data_yaml_path.parent
+    base_path = Path(data.get("path", yaml_dir))
+    if not base_path.is_absolute():
+        base_path = yaml_dir / base_path
 
     def resolve_one(value):
         value_path = Path(value)
         if not value_path.is_absolute():
             value_path = base_path / value_path
-        return value_path
+        return value_path.resolve()
 
     if isinstance(split_value, list):
         return [resolve_one(value) for value in split_value]
@@ -207,7 +210,10 @@ def read_split_txt(split_txt):
             path = line.strip()
             if not path:
                 continue
-            image_paths.append(str(Path(path)))
+            image_path = Path(path)
+            if not image_path.is_absolute():
+                image_path = split_txt.parent / image_path
+            image_paths.append(str(image_path.resolve()))
     return image_paths
 
 
@@ -435,6 +441,11 @@ def evaluate_thresholds(args):
 
     for iou_nms in grid["iou_nms"]:
         predictions = predict_all_images(model, image_paths, args, min_conf, iou_nms)
+        if len(predictions) != len(image_paths):
+            raise ValueError(
+                f"Prediction count mismatch for iou_nms={iou_nms}: "
+                f"got {len(predictions)} predictions for {len(image_paths)} images"
+            )
 
         for conf_di, conf_wo in itertools.product(grid["conf_di"], grid["conf_wo"]):
             frame_metrics = []
@@ -511,7 +522,10 @@ def parse_args(argv=None):
     parser.add_argument("--out-json", required=True)
     parser.add_argument("--out-csv", required=True)
     parser.add_argument("--save-pred-samples", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.save_pred_samples:
+        parser.error("--save-pred-samples is not implemented yet; visual sample export is not implemented yet.")
+    return args
 
 
 def main(argv=None):
