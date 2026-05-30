@@ -7,7 +7,7 @@ param(
 
   [int]$ImgSize = 640,
   [int]$Batch = 32,
-  [int]$Workers = 8,
+  [int]$Workers = 0,
   [int]$Device = 0,
   [int]$Seed = 0,
   [switch]$DryRun
@@ -73,7 +73,9 @@ function Add-YoloTrainPlan($RunName, $ModelPath, $Epochs, $Patience, $ExtraArgs)
     "weight_decay=0.0005",
     "cos_lr=True",
     "amp=True",
-    "cache=disk"
+    "cache=False",
+    "plots=False",
+    "max_det=100"
   ) + $ExtraArgs
 
   $script:PlannedCommands += [pscustomobject]@{
@@ -124,6 +126,7 @@ function Invoke-PlannedCommands() {
 }
 
 $Stage1Args = @(
+  "val=False",
   "lr0=0.004",
   "lrf=0.10",
   "warmup_epochs=2.0",
@@ -206,8 +209,8 @@ function Run-HpreTwoStage() {
   }
 
   if ($Stage -eq "stage2" -or $Stage -eq "all") {
-    $Stage1Best = "$Project\hpre_yolo11s_${ImgSize}_stage1\weights\best.pt"
-    Add-YoloTrainPlan "hpre_yolo11s_${ImgSize}_stage2" $Stage1Best 70 18 $Stage2Args
+    $Stage1Last = "$Project\hpre_yolo11s_${ImgSize}_stage1\weights\last.pt"
+    Add-YoloTrainPlan "hpre_yolo11s_${ImgSize}_stage2" $Stage1Last 70 18 $Stage2Args
   }
 }
 
@@ -217,8 +220,8 @@ function Run-CocoTwoStage() {
   }
 
   if ($Stage -eq "stage2" -or $Stage -eq "all") {
-    $Stage1Best = "$Project\coco_yolo11s_${ImgSize}_stage1\weights\best.pt"
-    Add-YoloTrainPlan "coco_yolo11s_${ImgSize}_stage2" $Stage1Best 70 18 $Stage2Args
+    $Stage1Last = "$Project\coco_yolo11s_${ImgSize}_stage1\weights\last.pt"
+    Add-YoloTrainPlan "coco_yolo11s_${ImgSize}_stage2" $Stage1Last 70 18 $Stage2Args
   }
 }
 
