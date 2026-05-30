@@ -35,16 +35,6 @@ def bucket_by_height(xyxy):
     return "large"
 
 
-def _matches_same_label(left_pred, right_pred, labels, match_iou):
-    for label in labels:
-        if (
-            box_iou_xyxy(label["xyxy"], left_pred["xyxy"]) >= match_iou
-            and box_iou_xyxy(label["xyxy"], right_pred["xyxy"]) >= match_iou
-        ):
-            return True
-    return False
-
-
 def compute_frame_metrics(labels, preds, match_iou, duplicate_iou):
     metrics = {
         "frames": 1,
@@ -72,10 +62,7 @@ def compute_frame_metrics(labels, preds, match_iou, duplicate_iou):
 
     for left_index, left_pred in enumerate(preds):
         for right_pred in preds[left_index + 1:]:
-            if (
-                box_iou_xyxy(left_pred["xyxy"], right_pred["xyxy"]) >= duplicate_iou
-                or _matches_same_label(left_pred, right_pred, labels, match_iou)
-            ):
+            if box_iou_xyxy(left_pred["xyxy"], right_pred["xyxy"]) >= duplicate_iou:
                 metrics["duplicate_boxes"] += 1
 
     candidates = []

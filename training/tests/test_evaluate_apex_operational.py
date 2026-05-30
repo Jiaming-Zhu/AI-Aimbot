@@ -31,10 +31,19 @@ class OperationalMetricTests(unittest.TestCase):
         labels = [{"cls": 0, "xyxy": [0, 0, 20, 20]}]
         preds = [
             {"cls": 0, "conf": 0.9, "xyxy": [0, 0, 20, 20]},
-            {"cls": 1, "conf": 0.8, "xyxy": [1, 1, 21, 21]},
+            {"cls": 1, "conf": 0.8, "xyxy": [0.5, 0.5, 20.5, 20.5]},
         ]
         metrics = compute_frame_metrics(labels, preds, match_iou=0.5, duplicate_iou=0.85)
         self.assertEqual(metrics["duplicate_boxes"], 1)
+
+    def test_duplicate_box_rate_respects_pair_iou_threshold(self):
+        labels = [{"cls": 0, "xyxy": [0, 0, 20, 20]}]
+        preds = [
+            {"cls": 0, "conf": 0.9, "xyxy": [0, 0, 20, 20]},
+            {"cls": 1, "conf": 0.8, "xyxy": [1, 1, 21, 21]},
+        ]
+        metrics = compute_frame_metrics(labels, preds, match_iou=0.5, duplicate_iou=0.85)
+        self.assertEqual(metrics["duplicate_boxes"], 0)
 
 
 if __name__ == "__main__":
