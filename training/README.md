@@ -63,6 +63,19 @@ powershell -ExecutionPolicy Bypass -File training/scripts/run_apex_finetune_expe
 powershell -ExecutionPolicy Bypass -File training/scripts/run_apex_finetune_experiments.ps1 -Experiment coco_two_stage
 ```
 
+Candidate operational evaluation:
+
+```powershell
+conda run -n aimbot-train python training/scripts/evaluate_apex_operational.py --model training/runs/apex_ft/hpre_yolo11s_640_stage2/weights/best.pt --data training/config/apex_diwo.yaml --out-json training/reports/hpre_yolo11s_640_stage2_operational_val.json --out-csv training/reports/hpre_yolo11s_640_stage2_operational_val.csv
+conda run -n aimbot-train python training/scripts/evaluate_apex_operational.py --model training/runs/apex_ft/apex_baseline_640_low_lr_polish/weights/best.pt --data training/config/apex_diwo.yaml --out-json training/reports/apex_baseline_640_low_lr_polish_operational_val.json --out-csv training/reports/apex_baseline_640_low_lr_polish_operational_val.csv
+conda run -n aimbot-train python training/scripts/evaluate_apex_operational.py --model training/runs/apex_ft/coco_yolo11s_640_stage2/weights/best.pt --data training/config/apex_diwo.yaml --out-json training/reports/coco_yolo11s_640_stage2_operational_val.json --out-csv training/reports/coco_yolo11s_640_stage2_operational_val.csv
+conda run -n aimbot-train python training/scripts/compare_apex_candidates.py `
+  --baseline-run training/runs/apex_baseline_640 `
+  --candidate-runs training/runs/apex_ft/apex_baseline_640_low_lr_polish training/runs/apex_ft/coco_yolo11s_640_stage2 training/runs/apex_ft/hpre_yolo11s_640_stage2 `
+  --reports training/reports/apex_baseline_640_operational_val.json training/reports/apex_baseline_640_low_lr_polish_operational_val.json training/reports/coco_yolo11s_640_stage2_operational_val.json training/reports/hpre_yolo11s_640_stage2_operational_val.json `
+  --out training/reports/apex_candidate_comparison.md
+```
+
 TensorBoard:
 
 ```powershell
