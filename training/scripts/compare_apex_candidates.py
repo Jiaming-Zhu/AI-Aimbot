@@ -129,7 +129,7 @@ def read_report(path: Path) -> list[dict[str, Any]]:
     return data
 
 
-def best_operational_row(rows: list[dict[str, Any]], source: Path) -> dict[str, Any]:
+def best_operational_row(rows: list[dict[str, Any]], source: str) -> dict[str, Any]:
     if not rows:
         raise BlockedError(f"BLOCKED: operational report {source} has no rows")
 
@@ -144,31 +144,55 @@ def best_operational_row(rows: list[dict[str, Any]], source: Path) -> dict[str, 
     return max(rows, key=sort_key)
 
 
-def report_matches_run(report_path: Path, rows: list[dict[str, Any]], run_path: Path) -> bool:
+def row_matches_run(row: dict[str, Any], run_path: Path) -> bool:
     run_name = run_path.name.lower()
+    model = str(row.get("model", "")).replace("\\", "/").lower()
+    parts = [part for part in model.split("/") if part]
+    return run_name in parts or run_name in model
+
+
+def matching_operational_rows(report_path: Path, rows: list[dict[str, Any]], run_path: Path) -> list[dict[str, Any]]:
+    run_name = run_path.name.lower()
+    row_matches = [row for row in rows if row_matches_run(row, run_path)]
+    if row_matches:
+        return row_matches
     if run_name in report_path.stem.lower():
-        return True
-    for row in rows:
-        model = str(row.get("model", "")).replace("\\", "/").lower()
-        parts = [part for part in model.split("/") if part]
-        if run_name in parts or run_name in model:
-            return True
-    return False
+        return rows
+    return []
 
 
 def load_operational_reports(report_args: list[str], run_paths: list[Path]) -> dict[str, dict[str, Any]]:
-    loaded: list[tuple[Path, list[dict[str, Any]], dict[str, Any]]] = []
+    loaded: list[tuple[Path, list[dict[str, Any]]]] = []
     for path in expand_report_paths(report_args):
         rows = read_report(path)
-        loaded.append((path, rows, best_operational_row(rows, path)))
+        if not rows:
+            raise BlockedError(f"BLOCKED: operational report {path} has no rows")
+        loaded.append((path, rows))
 
     by_run: dict[str, dict[str, Any]] = {}
     for run_path in run_paths:
-        matches = [(path, best) for path, rows, best in loaded if report_matches_run(path, rows, run_path)]
-        if matches:
-            matches.sort(key=lambda item: str(item[0]))
-            by_run[run_path.name] = matches[0][1]
+        matching_rows: list[dict[str, Any]] = []
+        matching_sources: list[str] = []
+        for path, rows in loaded:
+            rows_for_run = matching_operational_rows(path, rows, run_path)
+            if rows_for_run:
+                matching_rows.extend(rows_for_run)
+                matching_sources.append(str(path))
+        if matching_rows:
+            by_run[run_path.name] = best_operational_row(matching_rows, ", ".join(sorted(matching_sources)))
     return by_run
+
+
+def unique_candidate_paths(baseline_path: Path, candidate_paths: list[Path]) -> list[Path]:
+    unique_paths = [baseline_path]
+    seen = {baseline_path.resolve()}
+    for candidate_path in candidate_paths:
+        resolved = candidate_path.resolve()
+        if resolved in seen:
+            continue
+        unique_paths.append(candidate_path)
+        seen.add(resolved)
+    return unique_paths
 
 
 def metric(row: dict[str, Any] | None, name: str) -> float | None:
@@ -286,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     baseline_path = Path(args.baseline_run)
     candidate_paths = [Path(path) for path in args.candidate_runs]
-    run_paths = [baseline_path, *candidate_paths]
+    run_paths = unique_candidate_paths(baseline_path, candidate_paths)
 
     try:
         baseline_training = read_training_metrics(baseline_path)
@@ -296,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
             raise BlockedError(f"BLOCKED: missing operational report for baseline {baseline_path.name}")
 
         candidates: list[Candidate] = []
-        for run_path in candidate_paths:
+        for run_path in run_paths:
             training = read_training_metrics(run_path)
             operational = reports.get(run_path.name)
             candidates.append(
