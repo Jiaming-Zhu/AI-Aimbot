@@ -22,6 +22,7 @@ $HumanoidBest = "$Root\training\runs\humanoid_pretrain_$ImgSize\weights\best.pt"
 $ApexBaselineBest = "$Root\training\runs\apex_baseline_$ImgSize\weights\best.pt"
 $env:PYTHONIOENCODING = "utf-8"
 $OutputEncoding = [System.Text.UTF8Encoding]::new()
+$PlannedCommandCount = 0
 
 function Assert-Exists($Path, $Description) {
   if (-not (Test-Path -LiteralPath $Path)) {
@@ -50,15 +51,22 @@ function Resolve-YoloExe() {
 
 function Invoke-YoloTrain($RunName, $ModelPath, $Epochs, $Patience, $ExtraArgs) {
   $YoloExe = Resolve-YoloExe
+  $RunDir = "$Project\$RunName"
+  $script:PlannedCommandCount++
 
   if (-not $DryRun) {
+    if (Test-Path -LiteralPath $RunDir -PathType Container) {
+      throw "Run directory already exists: $RunDir. Archive/delete it or choose a different run name before retrying."
+    }
     Assert-Exists $ModelPath "Model"
   } elseif (-not (Test-Path -LiteralPath $ModelPath)) {
     Write-Host "DryRun planned model path may be produced by an earlier stage: $ModelPath"
   }
 
   Assert-Exists $ApexData "APEX data config"
-  New-Item -ItemType Directory -Force -Path $Project | Out-Null
+  if (-not $DryRun) {
+    New-Item -ItemType Directory -Force -Path $Project | Out-Null
+  }
 
   $args = @(
     "detect", "train",
@@ -92,6 +100,12 @@ function Invoke-YoloTrain($RunName, $ModelPath, $Epochs, $Patience, $ExtraArgs) 
   & $YoloExe @args
   if ($LASTEXITCODE -ne 0) {
     throw "YOLO train failed with exit code $LASTEXITCODE"
+  }
+}
+
+function Assert-CommandsPlanned() {
+  if ($PlannedCommandCount -eq 0) {
+    throw "No training commands were selected for Experiment '$Experiment' and Stage '$Stage'. Choose a valid experiment/stage combination before retrying."
   }
 }
 
@@ -218,3 +232,5 @@ switch ($Experiment) {
     Run-BaselinePolish
   }
 }
+
+Assert-CommandsPlanned
