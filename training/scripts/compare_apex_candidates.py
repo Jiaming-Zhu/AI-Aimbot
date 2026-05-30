@@ -24,6 +24,15 @@ MAP5095_KEYS = (
     "metrics/map50_95",
 )
 EPSILON = 1e-12
+REPORT_DESCRIPTOR_TOKENS = {
+    "comparison",
+    "eval",
+    "metrics",
+    "operational",
+    "report",
+    "val",
+    "validation",
+}
 
 
 class BlockedError(RuntimeError):
@@ -55,8 +64,8 @@ def parse_float(value: Any, field_name: str) -> float:
         result = float(value)
     except (TypeError, ValueError) as exc:
         raise BlockedError(f"BLOCKED: field {field_name!r} is not numeric: {value!r}") from exc
-    if math.isnan(result):
-        raise BlockedError(f"BLOCKED: field {field_name!r} is NaN")
+    if not math.isfinite(result):
+        raise BlockedError(f"BLOCKED: field {field_name!r} is not finite")
     return result
 
 
@@ -148,7 +157,27 @@ def row_matches_run(row: dict[str, Any], run_path: Path) -> bool:
     run_name = run_path.name.lower()
     model = str(row.get("model", "")).replace("\\", "/").lower()
     parts = [part for part in model.split("/") if part]
-    return run_name in parts or run_name in model
+    return run_name in parts
+
+
+def report_stem_matches_run(report_path: Path, run_path: Path) -> bool:
+    run_name = run_path.name.lower()
+    stem = report_path.stem.lower()
+    if stem == run_name:
+        return True
+
+    stem_parts = [part for part in stem.split("_") if part]
+    run_parts = [part for part in run_name.split("_") if part]
+    if len(stem_parts) <= len(run_parts):
+        return False
+
+    starts_with_run = stem_parts[: len(run_parts)] == run_parts
+    ends_with_run = stem_parts[-len(run_parts) :] == run_parts
+    if starts_with_run:
+        return stem_parts[len(run_parts)] in REPORT_DESCRIPTOR_TOKENS
+    if ends_with_run:
+        return stem_parts[-len(run_parts) - 1] in REPORT_DESCRIPTOR_TOKENS
+    return False
 
 
 def matching_operational_rows(report_path: Path, rows: list[dict[str, Any]], run_path: Path) -> list[dict[str, Any]]:
@@ -156,7 +185,7 @@ def matching_operational_rows(report_path: Path, rows: list[dict[str, Any]], run
     row_matches = [row for row in rows if row_matches_run(row, run_path)]
     if row_matches:
         return row_matches
-    if run_name in report_path.stem.lower():
+    if report_stem_matches_run(report_path, run_path):
         return rows
     return []
 
@@ -230,6 +259,8 @@ def recommendation(
     baseline_wo_rate = metric(baseline_operational, "wo_as_di_rate")
     fp_rate = metric(operational, "FP_di_per_1000_frames")
     baseline_fp_rate = metric(baseline_operational, "FP_di_per_1000_frames")
+    duplicate_box_rate = metric(operational, "duplicate_box_rate")
+    baseline_duplicate_box_rate = metric(baseline_operational, "duplicate_box_rate")
     di_recall = metric(operational, "di_recall")
     baseline_di_recall = metric(baseline_operational, "di_recall")
     small_recall = metric(operational, "small_di_recall")
@@ -242,8 +273,14 @@ def recommendation(
         return "reject_wo_as_di_rate_rises"
     if rose(fp_rate, baseline_fp_rate):
         return "reject_fp_rate_rises"
+    if rose(duplicate_box_rate, baseline_duplicate_box_rate):
+        return "reject_duplicate_box_rate_rises"
 
-    stable_error_rates = not rose(wo_rate, baseline_wo_rate) and not rose(fp_rate, baseline_fp_rate)
+    stable_error_rates = (
+        not rose(wo_rate, baseline_wo_rate)
+        and not rose(fp_rate, baseline_fp_rate)
+        and not rose(duplicate_box_rate, baseline_duplicate_box_rate)
+    )
     if stable_error_rates and hard_slice_improved and equal_or_better(training.map5095, baseline_training.map5095):
         return "prefer"
     return "review"
@@ -268,6 +305,9 @@ def make_markdown(candidates: list[Candidate]) -> str:
         "wo_as_di_rate",
         "FP_di_per_1000_frames",
         "duplicate_box_rate",
+        "conf_di",
+        "conf_wo",
+        "iou_nms",
         "recommendation",
     ]
     lines = [
@@ -290,6 +330,9 @@ def make_markdown(candidates: list[Candidate]) -> str:
             metric(op, "wo_as_di_rate"),
             metric(op, "FP_di_per_1000_frames"),
             metric(op, "duplicate_box_rate"),
+            metric(op, "conf_di"),
+            metric(op, "conf_wo"),
+            metric(op, "iou_nms"),
             candidate.recommendation,
         ]
         lines.append("| " + " | ".join(format_cell(value) for value in row) + " |")
@@ -299,15 +342,82 @@ def make_markdown(candidates: list[Candidate]) -> str:
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-run", required=True)
-    parser.add_argument("--candidate-runs", nargs="+", required=True)
-    parser.add_argument("--reports", nargs="+", required=True)
-    parser.add_argument("--out", required=True)
-    return parser.parse_args(argv)
+    parser.add_argument("--baseline-run")
+    parser.add_argument("--candidate-runs", nargs="+")
+    parser.add_argument("--reports", nargs="+")
+    parser.add_argument("--out")
+    parser.add_argument("--self-check", action="store_true", help="Run lightweight matching/recommendation checks and exit.")
+    args = parser.parse_args(argv)
+    if not args.self_check:
+        missing = [
+            flag
+            for flag, value in (
+                ("--baseline-run", args.baseline_run),
+                ("--candidate-runs", args.candidate_runs),
+                ("--reports", args.reports),
+                ("--out", args.out),
+            )
+            if not value
+        ]
+        if missing:
+            parser.error("the following arguments are required: " + ", ".join(missing))
+    return args
+
+
+def run_self_check() -> None:
+    baseline_path = Path("apex_baseline_640")
+    polish_path = Path("apex_baseline_640_low_lr_polish")
+    baseline_row = {"model": "runs/apex_baseline_640/weights/best.pt"}
+    polish_row = {"model": "runs/apex_baseline_640_low_lr_polish/weights/best.pt"}
+
+    if not row_matches_run(baseline_row, baseline_path):
+        raise BlockedError("BLOCKED: self-check failed: exact run component did not match")
+    if row_matches_run(polish_row, baseline_path):
+        raise BlockedError("BLOCKED: self-check failed: baseline matched longer run component")
+    if not row_matches_run(polish_row, polish_path):
+        raise BlockedError("BLOCKED: self-check failed: longer run component did not match itself")
+    if report_stem_matches_run(Path("apex_baseline_640_low_lr_polish_operational_val.json"), baseline_path):
+        raise BlockedError("BLOCKED: self-check failed: baseline matched longer report stem")
+    if not report_stem_matches_run(Path("apex_baseline_640_operational_val.json"), baseline_path):
+        raise BlockedError("BLOCKED: self-check failed: baseline report stem did not match")
+
+    training = TrainingMetrics(best_epoch=1, map50=0.9, map5095=0.8)
+    baseline_operational = {
+        "di_recall": 0.5,
+        "small_di_recall": 0.5,
+        "wo_as_di_rate": 0.01,
+        "FP_di_per_1000_frames": 1,
+        "duplicate_box_rate": 0.1,
+    }
+    operational = {
+        "di_recall": 0.6,
+        "small_di_recall": 0.5,
+        "wo_as_di_rate": 0.01,
+        "FP_di_per_1000_frames": 1,
+        "duplicate_box_rate": 0.2,
+    }
+    actual = recommendation(Path("candidate"), Path("baseline"), training, training, operational, baseline_operational)
+    if actual != "reject_duplicate_box_rate_rises":
+        raise BlockedError(f"BLOCKED: self-check failed: duplicate rate recommendation was {actual!r}")
+    try:
+        parse_float("inf", "self_check")
+    except BlockedError:
+        pass
+    else:
+        raise BlockedError("BLOCKED: self-check failed: infinite float was accepted")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.self_check:
+        try:
+            run_self_check()
+        except BlockedError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print("Self-check passed")
+        return 0
+
     baseline_path = Path(args.baseline_run)
     candidate_paths = [Path(path) for path in args.candidate_runs]
     run_paths = unique_candidate_paths(baseline_path, candidate_paths)
