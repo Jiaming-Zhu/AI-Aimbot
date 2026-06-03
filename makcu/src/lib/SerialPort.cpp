@@ -25,21 +25,27 @@ bool SerialPort::open(const QString &portName, int baudRate)
     close();
     m_port = new QSerialPort(this);
 
-    QString name = portName.split(" ").first();
-
-    m_port->setPortName(name);
+    m_port->setPortName(portName);
     m_port->setBaudRate(baudRate);
     m_port->setDataBits(QSerialPort::Data8);
     m_port->setParity(QSerialPort::NoParity);
     m_port->setStopBits(QSerialPort::OneStop);
     m_port->setFlowControl(QSerialPort::NoFlowControl);
 
-    if (!m_port->open(QIODevice::ReadWrite)) {
-        QString err = m_port->errorString();
-        delete m_port;
-        m_port = nullptr;
-        emit errorOccurred(err);
-        return false;
+    bool ok = m_port->open(QIODevice::ReadWrite);
+    if (!ok) {
+        QString firstPart = portName.split(" ").first();
+        if (firstPart != portName) {
+            m_port->setPortName(firstPart);
+            ok = m_port->open(QIODevice::ReadWrite);
+        }
+        if (!ok) {
+            QString err = m_port->errorString();
+            delete m_port;
+            m_port = nullptr;
+            emit errorOccurred(err);
+            return false;
+        }
     }
 
     connect(m_port, &QSerialPort::readyRead, this, [this]() {
@@ -60,11 +66,12 @@ bool SerialPort::open(const QString &portName, int baudRate)
 void SerialPort::close()
 {
     if (m_port) {
-        if (m_port->isOpen())
+        if (m_port->isOpen()) {
             m_port->close();
+            emit disconnected();
+        }
         delete m_port;
         m_port = nullptr;
-        emit disconnected();
     }
 }
 
@@ -73,11 +80,14 @@ bool SerialPort::isOpen() const
     return m_port && m_port->isOpen();
 }
 
-void SerialPort::send(const QByteArray &data)
+bool SerialPort::send(const QByteArray &data)
 {
     if (m_port && m_port->isOpen()) {
         m_port->write(data);
+        return true;
     }
+    emit errorOccurred("Port not open");
+    return false;
 }
 
 int SerialPort::baudRate() const

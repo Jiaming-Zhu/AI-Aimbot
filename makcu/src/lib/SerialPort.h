@@ -14,7 +14,7 @@ public:
     bool open(const QString &portName, int baudRate);
     void close();
     bool isOpen() const;
-    void send(const QByteArray &data);
+    bool send(const QByteArray &data);
     int baudRate() const;
 
 signals:
