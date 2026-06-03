@@ -2,6 +2,7 @@
 #include "AsciiProtocol.h"
 #include "V2Protocol.h"
 #include <QDateTime>
+#include <QString>
 
 MakcuClient::MakcuClient(QObject *parent) : QObject(parent), m_serial(new SerialPort(this))
 {
@@ -42,7 +43,7 @@ QStringList MakcuClient::ports() const
 void MakcuClient::send(const QByteArray &data, const QString &desc)
 {
     m_serial->send(data);
-    logSend(data, desc);
+    logMessage(data, desc, true);
 }
 
 void MakcuClient::moveMouse(int dx, int dy)
@@ -159,13 +160,21 @@ void MakcuClient::startStream(const QString &stream, int mode, int periodMs)
 
 void MakcuClient::stopStream(const QString &stream)
 {
-    startStream(stream, 0, 0);
+    if (m_protocol == ProtocolType::Ascii) {
+        send(AsciiProtocol::buildStreamStop(stream), QString(".%1(0)").arg(stream));
+    } else {
+        MakcuCmd cmd;
+        if (stream == "mouse") cmd = MakcuCmd::MouseStream;
+        else if (stream == "axis") cmd = MakcuCmd::AxisStream;
+        else cmd = MakcuCmd::ButtonsStream;
+        send(V2Protocol::buildStreamStop(cmd), QString("V2 %1 stop").arg(stream));
+    }
 }
 
 void MakcuClient::sendRaw(const QByteArray &data)
 {
     m_serial->send(data);
-    logSend(data, QString::fromUtf8(data));
+    logMessage(data, QString("RAW: ") + QString::fromUtf8(data.toHex(' ')), true);
 }
 
 void MakcuClient::sendRawCommand(const QString &text)
@@ -191,7 +200,7 @@ void MakcuClient::onDataReceived(const QByteArray &data)
     } else {
         text = AsciiProtocol::parseResponse(data);
     }
-    logRecv(data, text);
+    logMessage(data, text, false);
 }
 
 void MakcuClient::onSerialError(const QString &msg)
@@ -199,22 +208,12 @@ void MakcuClient::onSerialError(const QString &msg)
     emit errorOccurred(msg);
 }
 
-void MakcuClient::logSend(const QByteArray &data, const QString &text)
+void MakcuClient::logMessage(const QByteArray &raw, const QString &text, bool isSend)
 {
     MakcuMessage msg;
     msg.timestamp = QDateTime::currentDateTime();
-    msg.isSend = true;
-    msg.raw = data;
-    msg.text = text;
-    emit messageLogged(msg);
-}
-
-void MakcuClient::logRecv(const QByteArray &data, const QString &text)
-{
-    MakcuMessage msg;
-    msg.timestamp = QDateTime::currentDateTime();
-    msg.isSend = false;
-    msg.raw = data;
+    msg.isSend = isSend;
+    msg.raw = raw;
     msg.text = text;
     emit messageLogged(msg);
 }

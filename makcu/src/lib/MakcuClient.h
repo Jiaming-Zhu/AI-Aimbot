@@ -46,8 +46,7 @@ private slots:
     void onSerialError(const QString &msg);
 
 private:
-    void logSend(const QByteArray &data, const QString &text);
-    void logRecv(const QByteArray &data, const QString &text);
+    void logMessage(const QByteArray &raw, const QString &text, bool isSend);
     void send(const QByteArray &data, const QString &desc);
 
     SerialPort *m_serial;
