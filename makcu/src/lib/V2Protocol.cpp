@@ -1,5 +1,7 @@
 #include "V2Protocol.h"
-#include <cstring>
+
+static constexpr uint8_t FRAME_MAGIC = 0x50;
+static constexpr uint8_t STREAM_STOP_MARKER = 0x00;
 
 static void appendLE16(QByteArray &ba, uint16_t val)
 {
@@ -18,9 +20,9 @@ static void appendLE32(QByteArray &ba, uint32_t val)
 QByteArray V2Protocol::buildFrame(uint8_t cmd, const QByteArray &payload)
 {
     QByteArray frame;
-    frame.append('\x50');
+    frame.append(static_cast<char>(FRAME_MAGIC));
     frame.append(static_cast<char>(cmd));
-    int len = payload.size();
+    uint16_t len = static_cast<uint16_t>(payload.size());
     frame.append(static_cast<char>(len & 0xFF));
     frame.append(static_cast<char>((len >> 8) & 0xFF));
     frame.append(payload);
@@ -30,8 +32,9 @@ QByteArray V2Protocol::buildFrame(uint8_t cmd, const QByteArray &payload)
 QByteArray V2Protocol::buildMove(int16_t dx, int16_t dy, uint8_t segments)
 {
     QByteArray payload;
-    appendLE16(payload, static_cast<uint16_t>(dx));
-    appendLE16(payload, static_cast<uint16_t>(dy));
+    int16_t buf[2] = {dx, dy};
+    const char *bytes = reinterpret_cast<const char*>(buf);
+    payload.append(bytes, sizeof(buf));
     payload.append(static_cast<char>(segments));
     return buildFrame(static_cast<uint8_t>(MakcuCmd::Move), payload);
 }
@@ -45,11 +48,11 @@ QByteArray V2Protocol::buildClick(uint8_t button, uint8_t count, uint8_t delayMs
     return buildFrame(static_cast<uint8_t>(MakcuCmd::Click), payload);
 }
 
-QByteArray V2Protocol::buildMouseButton(uint8_t cmd, uint8_t state)
+QByteArray V2Protocol::buildMouseButton(MakcuCmd cmd, uint8_t state)
 {
     QByteArray payload;
     payload.append(static_cast<char>(state));
-    return buildFrame(cmd, payload);
+    return buildFrame(static_cast<uint8_t>(cmd), payload);
 }
 
 QByteArray V2Protocol::buildWheel(int8_t delta)
@@ -88,25 +91,25 @@ QByteArray V2Protocol::buildEcho(uint8_t enable)
     return buildFrame(static_cast<uint8_t>(MakcuCmd::Echo), payload);
 }
 
-QByteArray V2Protocol::buildStreamStart(uint8_t cmd, uint8_t mode, uint8_t periodMs)
+QByteArray V2Protocol::buildStreamStart(MakcuCmd cmd, uint8_t mode, uint8_t periodMs)
 {
     QByteArray payload;
     payload.append(static_cast<char>(mode));
     payload.append(static_cast<char>(periodMs));
-    return buildFrame(cmd, payload);
+    return buildFrame(static_cast<uint8_t>(cmd), payload);
 }
 
-QByteArray V2Protocol::buildStreamStop(uint8_t cmd)
+QByteArray V2Protocol::buildStreamStop(MakcuCmd cmd)
 {
     QByteArray payload;
-    payload.append('\x00');
-    return buildFrame(cmd, payload);
+    payload.append(static_cast<char>(STREAM_STOP_MARKER));
+    return buildFrame(static_cast<uint8_t>(cmd), payload);
 }
 
 V2Response V2Protocol::parseResponse(const QByteArray &raw)
 {
     V2Response resp;
-    if (raw.size() < 5 || static_cast<uint8_t>(raw[0]) != 0x50) {
+    if (raw.size() < 5 || static_cast<uint8_t>(raw[0]) != FRAME_MAGIC) {
         return resp;
     }
     resp.cmd = static_cast<uint8_t>(raw[1]);
