@@ -7,5 +7,13 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets SerialPort)
 
+set(LIB_SOURCES
+    src/lib/SerialPort.cpp
+)
+
+add_library(makcu_lib STATIC ${LIB_SOURCES})
+target_include_directories(makcu_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/lib)
+target_link_libraries(makcu_lib PUBLIC Qt6::SerialPort)
+
 add_executable(makcu_debuger src/main.cpp)
-target_link_libraries(makcu_debuger PRIVATE Qt6::Widgets)
+target_link_libraries(makcu_debuger PRIVATE makcu_lib Qt6::Widgets)
