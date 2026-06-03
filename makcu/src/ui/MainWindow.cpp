@@ -36,6 +36,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     splitter->setStretchFactor(1, 1);
     setCentralWidget(splitter);
 
+    auto *logDock = new QDockWidget("日志", this);
+    auto *logPanel = new LogPanel;
+    logDock->setWidget(logPanel);
+    addDockWidget(Qt::BottomDockWidgetArea, logDock);
+
+    connect(m_client, &MakcuClient::messageLogged, logPanel, &LogPanel::appendMessage);
     connect(m_client, &MakcuClient::messageLogged, consolePanel, &ConsolePanel::appendMessage);
     connect(consolePanel, &ConsolePanel::sendCommand, m_client, &MakcuClient::sendRawCommand);
     connect(consolePanel, &ConsolePanel::sendRawData, this, [this](const QByteArray &d) {

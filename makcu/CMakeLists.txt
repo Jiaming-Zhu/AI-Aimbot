@@ -23,6 +23,7 @@ set(UI_SOURCES
     src/ui/SerialPanel.cpp
     src/ui/ConsolePanel.cpp
     src/ui/MousePanel.cpp
+    src/ui/LogPanel.cpp
 )
 
 add_executable(makcu_debuger src/main.cpp ${UI_SOURCES})

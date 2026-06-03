@@ -5,6 +5,7 @@
 #include "SerialPanel.h"
 #include "ConsolePanel.h"
 #include "MousePanel.h"
+#include "LogPanel.h"
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
