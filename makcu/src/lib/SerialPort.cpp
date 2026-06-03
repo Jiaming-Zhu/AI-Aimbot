@@ -83,7 +83,11 @@ bool SerialPort::isOpen() const
 bool SerialPort::send(const QByteArray &data)
 {
     if (m_port && m_port->isOpen()) {
-        m_port->write(data);
+        qint64 written = m_port->write(data);
+        if (written == -1 || written < data.size()) {
+            emit errorOccurred(m_port->errorString());
+            return false;
+        }
         return true;
     }
     emit errorOccurred("Port not open");
