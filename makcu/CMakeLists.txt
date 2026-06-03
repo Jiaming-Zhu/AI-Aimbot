@@ -18,5 +18,12 @@ add_library(makcu_lib STATIC ${LIB_SOURCES})
 target_include_directories(makcu_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/lib)
 target_link_libraries(makcu_lib PUBLIC Qt6::SerialPort)
 
-add_executable(makcu_debuger src/main.cpp)
+set(UI_SOURCES
+    src/ui/MainWindow.cpp
+    src/ui/SerialPanel.cpp
+    src/ui/ConsolePanel.cpp
+    src/ui/MousePanel.cpp
+)
+
+add_executable(makcu_debuger src/main.cpp ${UI_SOURCES})
 target_link_libraries(makcu_debuger PRIVATE makcu_lib Qt6::Widgets)
