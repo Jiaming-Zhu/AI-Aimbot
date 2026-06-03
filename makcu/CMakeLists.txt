@@ -9,6 +9,7 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets SerialPort)
 
 set(LIB_SOURCES
     src/lib/SerialPort.cpp
+    src/lib/AsciiProtocol.cpp
 )
 
 add_library(makcu_lib STATIC ${LIB_SOURCES})
