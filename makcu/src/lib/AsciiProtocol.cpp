@@ -2,7 +2,7 @@
 
 static QByteArray cmd(const QString &s)
 {
-    return (s + ")\r\n").toUtf8();
+    return (s + "\r\n").toUtf8();
 }
 
 QByteArray AsciiProtocol::buildMove(int dx, int dy, int segments)
