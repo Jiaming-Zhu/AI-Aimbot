@@ -1,5 +1,6 @@
 #pragma once
 #include <QMainWindow>
+#include <QCloseEvent>
 #include <QSet>
 #include "MakcuClient.h"
 #include "SerialPanel.h"
@@ -24,13 +25,17 @@ private slots:
     void onConnected();
     void onDisconnected();
     void onError(const QString &msg);
+    void onStreamToggle(bool start);
 
 private:
     void refreshPorts();
+    void updateStatusBar();
 
     MakcuClient *m_client;
     SerialPanel *m_serialPanel;
     MousePanel *m_mousePanel = nullptr;
     QSet<int> m_pressedKeys;
     bool m_fKeysPressed[5] = {};
+    int m_txCount = 0;
+    int m_rxCount = 0;
 };

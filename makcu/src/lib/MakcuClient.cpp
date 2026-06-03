@@ -40,6 +40,11 @@ QStringList MakcuClient::ports() const
     return m_serial->availablePorts();
 }
 
+int MakcuClient::baudRate() const
+{
+    return m_serial->baudRate();
+}
+
 void MakcuClient::send(const QByteArray &data, const QString &desc)
 {
     m_serial->send(data);

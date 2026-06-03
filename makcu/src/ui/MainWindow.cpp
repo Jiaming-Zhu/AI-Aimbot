@@ -24,6 +24,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     connect(m_serialPanel, &SerialPanel::connectRequested, this, &MainWindow::onConnect);
     connect(m_serialPanel, &SerialPanel::disconnectRequested, this, &MainWindow::onDisconnect);
+    connect(m_serialPanel, &SerialPanel::streamToggleRequested, this, &MainWindow::onStreamToggle);
 
     auto *consolePanel = new ConsolePanel;
 
@@ -43,6 +44,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     connect(m_client, &MakcuClient::messageLogged, logPanel, &LogPanel::appendMessage);
     connect(m_client, &MakcuClient::messageLogged, consolePanel, &ConsolePanel::appendMessage);
+    connect(m_client, &MakcuClient::messageLogged, this, [this](const MakcuMessage &msg) {
+        if (msg.isSend) m_txCount++; else m_rxCount++;
+        updateStatusBar();
+    });
     connect(consolePanel, &ConsolePanel::sendCommand, m_client, &MakcuClient::sendRawCommand);
     connect(consolePanel, &ConsolePanel::sendRawData, this, [this](const QByteArray &d) {
         m_client->sendRaw(d);
@@ -60,12 +65,23 @@ MainWindow::~MainWindow() {}
 
 void MainWindow::refreshPorts()
 {
-    m_serialPanel->setPorts(m_client->ports());
+    QString current = m_serialPanel->selectedPort();
+    QStringList ports = m_client->ports();
+    if (ports.isEmpty()) return;
+    if (m_serialPanel) {
+        // 只在列表变化时更新，避免破坏用户手动输入
+        int idx = m_serialPanel->selectedPort() == current ? 0 : -1;
+        m_serialPanel->setPorts(ports);
+    }
 }
 
 void MainWindow::onConnect()
 {
     int baud = m_serialPanel->selectedBaudRate();
+    if (baud <= 0) {
+        QMessageBox::warning(this, "无效参数", "请选择有效的波特率");
+        return;
+    }
     QString port = m_serialPanel->selectedPort();
     ProtocolType proto = m_serialPanel->protocolType() == 0 ? ProtocolType::Ascii : ProtocolType::V2;
     m_client->setProtocol(proto);
@@ -82,18 +98,41 @@ void MainWindow::onDisconnect()
 void MainWindow::onConnected()
 {
     m_serialPanel->setConnected(true);
-    statusBar()->showMessage("已连接");
+    updateStatusBar();
 }
 
 void MainWindow::onDisconnected()
 {
     m_serialPanel->setConnected(false);
-    statusBar()->showMessage("未连接");
+    updateStatusBar();
 }
 
 void MainWindow::onError(const QString &msg)
 {
     statusBar()->showMessage("错误: " + msg, 5000);
+}
+
+void MainWindow::onStreamToggle(bool start)
+{
+    QStringList streams = {"mouse", "axis", "buttons"};
+    for (const auto &s : streams) {
+        if (m_serialPanel->isStreamEnabled(s)) {
+            if (start) m_client->startStream(s, 1, 1);
+            else m_client->stopStream(s);
+        }
+    }
+}
+
+void MainWindow::updateStatusBar()
+{
+    if (m_client->isConnected()) {
+        statusBar()->showMessage(QString("已连接 | %1 | %2 | TX:%3 RX:%4")
+            .arg(m_client->baudRate())
+            .arg(m_client->protocol() == ProtocolType::Ascii ? "ASCII" : "V2")
+            .arg(m_txCount).arg(m_rxCount));
+    } else {
+        statusBar()->showMessage("未连接");
+    }
 }
 
 void MainWindow::keyPressEvent(QKeyEvent *event)

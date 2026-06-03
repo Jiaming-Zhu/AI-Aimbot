@@ -17,6 +17,7 @@ public:
     bool isConnected() const;
 
     QStringList ports() const;
+    int baudRate() const;
 
     void moveMouse(int dx, int dy);
     void clickMouse(int button, int count = 1);
