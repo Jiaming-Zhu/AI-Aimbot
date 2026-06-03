@@ -65,14 +65,13 @@ MainWindow::~MainWindow() {}
 
 void MainWindow::refreshPorts()
 {
+    if (!m_serialPanel) return;
+
     QString current = m_serialPanel->selectedPort();
     QStringList ports = m_client->ports();
     if (ports.isEmpty()) return;
-    if (m_serialPanel) {
-        // 只在列表变化时更新，避免破坏用户手动输入
-        int idx = m_serialPanel->selectedPort() == current ? 0 : -1;
-        m_serialPanel->setPorts(ports);
-    }
+
+    m_serialPanel->setPorts(ports);
 }
 
 void MainWindow::onConnect()
