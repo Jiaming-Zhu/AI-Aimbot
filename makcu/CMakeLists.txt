@@ -11,6 +11,7 @@ set(LIB_SOURCES
     src/lib/SerialPort.cpp
     src/lib/AsciiProtocol.cpp
     src/lib/V2Protocol.cpp
+    src/lib/MakcuClient.cpp
 )
 
 add_library(makcu_lib STATIC ${LIB_SOURCES})

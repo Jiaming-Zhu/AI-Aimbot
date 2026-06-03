@@ -34,3 +34,5 @@ struct MakcuMessage {
     QByteArray raw;
     QString text;
 };
+
+Q_DECLARE_METATYPE(MakcuMessage)
