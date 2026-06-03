@@ -27,4 +27,5 @@ set(UI_SOURCES
 )
 
 add_executable(makcu_debuger src/main.cpp ${UI_SOURCES})
+target_include_directories(makcu_debuger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/ui)
 target_link_libraries(makcu_debuger PRIVATE makcu_lib Qt6::Widgets)
