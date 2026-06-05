@@ -7,12 +7,14 @@ struct ControlTargetSnapshot {
     bool aimingActive = false;
     bool hotkeyPressed = false;
     bool windowOk = false;
+    bool suppressOutput = false;
     float targetX = 0.0f;
     float targetY = 0.0f;
     float centerX = 0.0f;
     float centerY = 0.0f;
     float deadzoneRadiusPx = 0.0f;
     int trackId = -1;
+    std::uint64_t targetVersion = 0;
 };
 
 struct AimbotControlOutput {
@@ -51,5 +53,7 @@ struct ControlLoopStats {
     int lastQuantizedX = 0;
     int lastQuantizedY = 0;
     int lastTrackId = -1;
+    bool lastShouldOutput = false;
+    bool lastOutputOk = true;
     AimbotControlOutput lastControl{};
 };

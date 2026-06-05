@@ -18,6 +18,26 @@ namespace AimbotControlPanel
 
     public static class RuntimeStatusInspector
     {
+        public static StatusValue DescribeRuntimeCore(RuntimeExecutableInfo runtime)
+        {
+            if (runtime == null)
+            {
+                return new StatusValue("未解析", "#71717a");
+            }
+
+            if (string.Equals(runtime.Source, RuntimeExecutableInfo.EmbeddedSource, StringComparison.OrdinalIgnoreCase))
+            {
+                return new StatusValue("内置 " + runtime.ShortHash, "#22d3ee");
+            }
+
+            if (string.Equals(runtime.Source, RuntimeExecutableInfo.ExternalSource, StringComparison.OrdinalIgnoreCase))
+            {
+                return new StatusValue("外部 " + runtime.ShortHash, "#fbbf24");
+            }
+
+            return new StatusValue(runtime.ShortHash, "#a1a1aa");
+        }
+
         public static StatusValue DescribeMakcu(AimbotConfig config, RuntimeState runtimeState, string runtimeLogPath)
         {
             if (config.ControlBackend != 1)

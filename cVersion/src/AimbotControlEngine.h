@@ -3,12 +3,11 @@
 #include "Config.h"
 #include "ControlDeadzone.h"
 #include "ControlTypes.h"
-#include "MotionLimiter.h"
 #include "MotionStepper.h"
-#include "MotionTuning.h"
 #include "PIDController.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cmath>
 
 struct AimbotControlEngineConfig {
@@ -21,14 +20,6 @@ struct AimbotControlEngineConfig {
     bool bezierEnabled = true;
     float bezierCurveStrength = 0.25f;
     int aimSmoothness = 50;
-    float motionMaxStepPx = 0.0f;
-    float motionNearMaxStepPx = 0.0f;
-    float motionNearRadiusPx = 40.0f;
-    float motionMaxSpeedPxS = 0.0f;
-    float motionMaxAccelPxS2 = 0.0f;
-    int motionSteps = 0;
-    float motionReplanThresholdPx = 35.0f;
-    float motionReplanBlend = 0.35f;
     float lockStartMaxErrorPx = 0.0f;
 };
 
@@ -54,6 +45,7 @@ public:
         if (snapshot.trackId != m_lastTrackId) {
             reset();
             m_lastTrackId = snapshot.trackId;
+            m_lastTargetVersion = 0;
         }
 
         const float errorX = snapshot.targetX - snapshot.centerX;
@@ -74,57 +66,57 @@ public:
             return output;
         }
 
-        m_pidX.setParams(config.pidKp, config.pidKi, config.pidKd,
-                         config.pidMaxIntegral, config.pidMaxOutput);
-        m_pidY.setParams(config.pidKp, config.pidKi, config.pidKd,
-                         config.pidMaxIntegral, config.pidMaxOutput);
+        const int smoothness = std::max(0, std::min(config.aimSmoothness, 100));
+        const std::uint64_t version = snapshot.targetVersion;
+        const bool versionedSnapshot = version != 0;
+        const bool sameVersion = versionedSnapshot && version == m_lastTargetVersion;
 
-        MotionVec2 desired{m_pidX.compute(errorX), m_pidY.compute(errorY)};
-        output.pidDx = desired.x;
-        output.pidDy = desired.y;
+        MotionVec2 move{};
+        if (sameVersion) {
+            output.pidDx = m_lastDesiredMove.x;
+            output.pidDy = m_lastDesiredMove.y;
+            if (smoothness > 0) {
+                move = m_stepper.next();
+            }
+        } else {
+            m_pidX.setParams(config.pidKp, config.pidKi, config.pidKd,
+                             config.pidMaxIntegral, config.pidMaxOutput);
+            m_pidY.setParams(config.pidKp, config.pidKi, config.pidKd,
+                             config.pidMaxIntegral, config.pidMaxOutput);
 
-        MotionTuning tuning = MotionTuningFromSmoothness(config.aimSmoothness);
-        tuning.limiter.maxStepPx = config.motionMaxStepPx > 0.0f
-            ? config.motionMaxStepPx
-            : tuning.limiter.maxStepPx;
-        tuning.limiter.nearMaxStepPx = config.motionNearMaxStepPx > 0.0f
-            ? config.motionNearMaxStepPx
-            : tuning.limiter.nearMaxStepPx;
-        tuning.limiter.nearRadiusPx = config.motionNearRadiusPx > 0.0f
-            ? config.motionNearRadiusPx
-            : tuning.limiter.nearRadiusPx;
-        if (config.motionMaxSpeedPxS > 0.0f) {
-            tuning.limiter.maxSpeedPxS = config.motionMaxSpeedPxS;
+            const MotionVec2 desired{m_pidX.compute(errorX), m_pidY.compute(errorY)};
+            m_lastDesiredMove = desired;
+            output.pidDx = desired.x;
+            output.pidDy = desired.y;
+
+            if (smoothness > 0) {
+                MotionStepperConfig stepperConfig;
+                stepperConfig.steps = PathStepsForDesiredMove(smoothness, desired);
+                stepperConfig.bezierEnabled = config.bezierEnabled;
+                stepperConfig.curveStrength = std::max(0.0f, config.bezierCurveStrength);
+                m_stepper.replan(desired, stepperConfig);
+                move = m_stepper.next();
+            } else {
+                m_stepper.reset();
+                move = desired;
+            }
+
+            if (versionedSnapshot) {
+                m_lastTargetVersion = version;
+            } else {
+                m_lastTargetVersion = 0;
+            }
         }
-        if (config.motionMaxAccelPxS2 > 0.0f) {
-            tuning.limiter.maxAccelPxS2 = config.motionMaxAccelPxS2;
-        }
-        if (config.motionSteps > 0) {
-            tuning.motionSteps = std::max(1, std::min(config.motionSteps, 80));
-        }
-        tuning.replanThresholdPx = std::max(0.0f, config.motionReplanThresholdPx);
-        tuning.replanBlend = std::max(0.0f, std::min(config.motionReplanBlend, 1.0f));
 
-        MotionStepperConfig stepperConfig;
-        stepperConfig.steps = tuning.motionSteps;
-        stepperConfig.bezierEnabled = config.bezierEnabled;
-        stepperConfig.curveStrength = std::max(0.0f, config.bezierCurveStrength);
-        stepperConfig.replanThresholdPx = tuning.replanThresholdPx;
-        stepperConfig.replanBlend = tuning.replanBlend;
-        m_stepper.replan(desired, stepperConfig);
-
-        MotionVec2 stepped = m_stepper.next();
-
-        MotionVec2 limited = m_limiter.limit(stepped, tuning.limiter, dtSeconds);
-        output.dx = limited.x;
-        output.dy = limited.y;
-        output.limitedDx = limited.x;
-        output.limitedDy = limited.y;
+        output.dx = move.x;
+        output.dy = move.y;
+        output.limitedDx = move.x;
+        output.limitedDy = move.y;
 
         output.residualBeforeX = m_residualX;
         output.residualBeforeY = m_residualY;
-        m_residualX += limited.x;
-        m_residualY += limited.y;
+        m_residualX += move.x;
+        m_residualY += move.y;
 
         output.quantizedX = static_cast<int>(std::round(m_residualX));
         output.quantizedY = static_cast<int>(std::round(m_residualY));
@@ -141,23 +133,46 @@ public:
         m_pidY.reset();
         resetMotionOnly();
         m_lastTrackId = -1;
+        m_lastTargetVersion = 0;
     }
 
 private:
+    static int SmoothnessToPathSteps(int smoothness) {
+        const int clamped = std::max(1, std::min(smoothness, 100));
+        const float t = static_cast<float>(clamped - 1) / 99.0f;
+        return std::max(1, static_cast<int>(std::round(1.0f + 31.0f * t)));
+    }
+
+    static int PathStepsForDesiredMove(int smoothness, MotionVec2 desiredMove) {
+        const int requestedSteps = SmoothnessToPathSteps(smoothness);
+        const float moveLength = MotionLength(desiredMove);
+        if (moveLength <= 0.001f) {
+            return 1;
+        }
+
+        constexpr float kMinimumUsefulStepPx = 1.0f;
+        const int stepsAllowedByMagnitude = std::max(
+            1,
+            static_cast<int>(std::ceil(moveLength / kMinimumUsefulStepPx)));
+        return std::max(1, std::min(requestedSteps, stepsAllowedByMagnitude));
+    }
+
     void resetMotionOnly() {
         m_stepper.reset();
-        m_limiter.reset();
         m_residualX = 0.0f;
         m_residualY = 0.0f;
+        m_lastTargetVersion = 0;
+        m_lastDesiredMove = {};
     }
 
     PIDController m_pidX;
     PIDController m_pidY;
     MotionStepper m_stepper;
-    MotionLimiter m_limiter;
     float m_residualX = 0.0f;
     float m_residualY = 0.0f;
     int m_lastTrackId = -1;
+    std::uint64_t m_lastTargetVersion = 0;
+    MotionVec2 m_lastDesiredMove{};
 };
 
 inline AimbotControlEngineConfig AimbotControlEngineConfigFromGlobal(const GlobalConfig& config) {
@@ -170,26 +185,6 @@ inline AimbotControlEngineConfig AimbotControlEngineConfigFromGlobal(const Globa
     out.bezierEnabled = config.bezier_enabled;
     out.bezierCurveStrength = config.bezier_curve_strength;
     out.aimSmoothness = config.aim_smoothness;
-    // Keep smoothness as the primary UI control unless the advanced motion
-    // override is explicitly enabled.
-    out.motionMaxStepPx = config.motion_advanced_override_enabled
-        ? config.motion_max_step_px
-        : 0.0f;
-    out.motionNearMaxStepPx = config.motion_advanced_override_enabled
-        ? config.motion_near_max_step_px
-        : 0.0f;
-    out.motionNearRadiusPx = config.motion_near_radius_px;
-    out.motionMaxSpeedPxS = config.motion_advanced_override_enabled
-        ? config.motion_max_speed_px_s
-        : 0.0f;
-    out.motionMaxAccelPxS2 = config.motion_advanced_override_enabled
-        ? config.motion_max_accel_px_s2
-        : 0.0f;
-    out.motionSteps = config.motion_advanced_override_enabled
-        ? config.motion_steps
-        : 0;
-    out.motionReplanThresholdPx = config.motion_replan_threshold_px;
-    out.motionReplanBlend = config.motion_replan_blend;
     out.lockStartMaxErrorPx = config.lock_start_max_error_px;
     return out;
 }

@@ -14,11 +14,13 @@ class IWin32MouseOutput {
 public:
     virtual ~IWin32MouseOutput() = default;
     virtual void movePixels(int dx, int dy) = 0;
+    virtual void setLeftButton(bool down) = 0;
 };
 
 class Win32MouseOutput : public IWin32MouseOutput {
 public:
     void movePixels(int dx, int dy) override;
+    void setLeftButton(bool down) override;
 };
 
 enum class MouseOutputBackend {
@@ -48,13 +50,15 @@ public:
     bool connectNow();
     bool movePixels(int dx, int dy);
     bool movePixelsMakcuOnly(int dx, int dy);
+    bool setLeftButton(bool down);
     std::vector<std::string> drainEvents();
     std::string statusText() const;
 
 private:
-    bool ensureMakcuConnected();
+    bool ensureMakcuConnected(bool forceAttempt = false);
     bool canAttemptReconnect() const;
     bool fallbackToWin32(int dx, int dy);
+    bool dropLeftButton(bool down);
     void emitEvent(const std::string& message);
 
     mutable std::mutex m_mutex;

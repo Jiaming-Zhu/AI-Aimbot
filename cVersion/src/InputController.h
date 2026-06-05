@@ -26,6 +26,10 @@ public:
         }
     }
 
+    static void setLeftButton(bool down) {
+        mouse_event(down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+
     /**
      * Move mouse with speed limit
      * @param dx X direction movement

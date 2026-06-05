@@ -33,6 +33,10 @@ void Win32MouseOutput::movePixels(int dx, int dy) {
     InputController::moveMousePixels(dx, dy);
 }
 
+void Win32MouseOutput::setLeftButton(bool down) {
+    InputController::setLeftButton(down);
+}
+
 MouseOutputRouter::MouseOutputRouter()
     : m_ownedWin32(std::make_unique<Win32MouseOutput>()),
       m_ownedMakcuSerial(std::make_unique<MakcuSerialPort>()),
@@ -146,6 +150,45 @@ bool MouseOutputRouter::movePixelsMakcuOnly(int dx, int dy) {
     return false;
 }
 
+bool MouseOutputRouter::setLeftButton(bool down) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_config.backend == MouseOutputBackend::Win32) {
+        if (m_win32Output) {
+            m_win32Output->setLeftButton(down);
+            return true;
+        }
+        m_lastError = "Win32 mouse output is unavailable";
+        return false;
+    }
+
+    if (!ensureMakcuConnected(!down)) {
+        return dropLeftButton(down);
+    }
+
+    const std::vector<uint8_t> command = MakcuProtocol::BuildLeftButton(
+        m_config.protocol,
+        down);
+    if (command.empty()) {
+        m_lastError = "MAKCU unsupported protocol";
+        emitEvent(m_lastError);
+        return dropLeftButton(down);
+    }
+
+    if (m_config.makcuLogIo) {
+        emitEvent("MAKCU TX " + std::string(command.begin(), command.end()));
+    }
+
+    if (m_makcuSerial->writeAll(command)) {
+        return true;
+    }
+
+    m_lastError = m_makcuSerial->lastError();
+    emitEvent("MAKCU write failed: " + m_lastError);
+    m_makcuSerial->close();
+    return dropLeftButton(down);
+}
+
 bool MouseOutputRouter::connectNow() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_config.backend != MouseOutputBackend::Makcu) {
@@ -172,7 +215,7 @@ std::string MouseOutputRouter::statusText() const {
     return "MAKCU " + port + " " + state;
 }
 
-bool MouseOutputRouter::ensureMakcuConnected() {
+bool MouseOutputRouter::ensureMakcuConnected(bool forceAttempt) {
     if (!m_makcuSerial) {
         m_lastError = "MAKCU serial backend is unavailable";
         emitEvent(m_lastError);
@@ -186,7 +229,7 @@ bool MouseOutputRouter::ensureMakcuConnected() {
         emitEvent(m_lastError);
         return false;
     }
-    if (!canAttemptReconnect()) {
+    if (!forceAttempt && !canAttemptReconnect()) {
         if (!m_reconnectThrottleEventEmitted) {
             emitEvent("MAKCU reconnect throttled: " + m_lastError);
             m_reconnectThrottleEventEmitted = true;
@@ -232,6 +275,16 @@ bool MouseOutputRouter::fallbackToWin32(int dx, int dy) {
     m_win32Output->movePixels(dx, dy);
     emitEvent("MAKCU fallback to Win32: " + m_lastError);
     return true;
+}
+
+bool MouseOutputRouter::dropLeftButton(bool down) {
+    std::ostringstream message;
+    message << "MAKCU dropped left button " << (down ? "down" : "up");
+    if (!m_lastError.empty()) {
+        message << ": " << m_lastError;
+    }
+    emitEvent(message.str());
+    return false;
 }
 
 void MouseOutputRouter::emitEvent(const std::string& message) {

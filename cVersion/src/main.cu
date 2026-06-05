@@ -11,18 +11,6 @@
 #include "Config.h"
 #include <opencv2/opencv.hpp>
 
-// Helper to set window input pass-through
-void SetInputPassThrough(HWND hwnd, bool enabled) {
-    LONG_PTR style = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
-    if (enabled) {
-        style |= WS_EX_TRANSPARENT;
-        style |= WS_EX_LAYERED; // Ensure layered
-    } else {
-        style &= ~WS_EX_TRANSPARENT;
-    }
-    SetWindowLongPtr(hwnd, GWL_EXSTYLE, style);
-}
-
 int main() {
     std::cout << "Starting C++ AI Aimbot (ImGui Version)..." << std::endl;
 
@@ -55,12 +43,7 @@ int main() {
         return -1;
     }
 
-    // Initially show menu and block input pass-through so user can click
-    bool isMenuVisible = true;
-    SetInputPassThrough(overlay.GetHwnd(), false); // false = Not Transparent (Clickable)
-
     std::cout << "Initialization Complete." << std::endl;
-    std::cout << "  [INSERT] : Toggle Menu" << std::endl;
     std::cout << "  [SIDE 1] : Aim" << std::endl;
     std::cout << "  [END]    : Exit" << std::endl;
 
@@ -77,20 +60,6 @@ int main() {
         }
 
         if (GetAsyncKeyState(VK_END)) break;
-
-        // Toggle Menu
-        static bool lastInsert = false;
-        bool curInsert = GetAsyncKeyState(Config.toggle_menu_key) & 0x8000;
-        if (curInsert && !lastInsert) {
-            isMenuVisible = !isMenuVisible;
-            SetInputPassThrough(overlay.GetHwnd(), !isMenuVisible);
-            
-            // Bring to front if menu is open
-            if (isMenuVisible) {
-                SetForegroundWindow(overlay.GetHwnd());
-            }
-        }
-        lastInsert = curInsert;
 
         // Capture & Detect
         if (grabber.Capture()) {

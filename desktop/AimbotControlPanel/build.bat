@@ -36,4 +36,11 @@ if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
     "%PANEL_DIR%src\RuntimeStatusInspector.cs" ^
     "%PANEL_DIR%src\UiText.cs"
 
-exit /b %ERRORLEVEL%
+if errorlevel 1 exit /b %ERRORLEVEL%
+
+if exist "%RUNTIME_RESOURCE%" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%PANEL_DIR%verify_embedded_runtime.ps1" -PanelExe "%OUT%" -RuntimeExe "%RUNTIME_RESOURCE%"
+    exit /b %ERRORLEVEL%
+)
+
+exit /b 0

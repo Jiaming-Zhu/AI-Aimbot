@@ -16,6 +16,8 @@ namespace AimbotControlPanel
 
         public bool AimbotEnabled { get; set; }
         public int AimbotHotkey { get; set; }
+        public bool AutoFireEnabled { get; set; }
+        public int AutoFireHotkey { get; set; }
         public bool RequireForeground { get; set; }
         public float AimOffsetY { get; set; }
         public int TargetSelectionMode { get; set; }
@@ -105,6 +107,8 @@ namespace AimbotControlPanel
                 CaptureHeight = 640,
                 AimbotEnabled = true,
                 AimbotHotkey = 0x06,
+                AutoFireEnabled = true,
+                AutoFireHotkey = 0x04,
                 RequireForeground = true,
                 AimOffsetY = 0.2f,
                 TargetSelectionMode = 0,
@@ -212,6 +216,8 @@ namespace AimbotControlPanel
 
             config.AimbotEnabled = ini.GetBool("Aimbot", "aimbot_enabled", config.AimbotEnabled);
             config.AimbotHotkey = ini.GetInt("Aimbot", "aimbot_hotkey", config.AimbotHotkey);
+            config.AutoFireEnabled = ini.GetBool("AutoFire", "auto_fire_enabled", config.AutoFireEnabled);
+            config.AutoFireHotkey = ini.GetInt("AutoFire", "auto_fire_hotkey", config.AutoFireHotkey);
             config.RequireForeground = ini.GetBool("Aimbot", "require_foreground", config.RequireForeground);
             config.AimOffsetY = ini.GetFloat("Aimbot", "aim_offset_y", config.AimOffsetY);
             config.TargetSelectionMode = ini.GetInt("Aimbot", "target_selection_mode", config.TargetSelectionMode);
@@ -269,7 +275,7 @@ namespace AimbotControlPanel
             config.BezierCurveStrength = ini.GetFloat("ControlStability", "bezier_curve_strength", config.BezierCurveStrength);
             config.BezierReplanThreshold = ini.GetFloat("ControlStability", "bezier_replan_threshold", config.BezierReplanThreshold);
             config.ControlLoopEnabled = ini.GetBool("ControlStability", "control_loop_enabled", config.ControlLoopEnabled);
-            config.AimSmoothness = Clamp(ini.GetInt("ControlStability", "aim_smoothness", config.AimSmoothness), 1, 100);
+            config.AimSmoothness = Clamp(ini.GetInt("ControlStability", "aim_smoothness", config.AimSmoothness), 0, 100);
             config.MotionAdvancedOverrideEnabled = ini.GetBool("ControlStability", "motion_advanced_override_enabled", config.MotionAdvancedOverrideEnabled);
             config.MotionMaxStepPx = Math.Max(0.0f, ini.GetFloat("ControlStability", "motion_max_step_px", config.MotionMaxStepPx));
             config.MotionNearMaxStepPx = Math.Max(0.0f, ini.GetFloat("ControlStability", "motion_near_max_step_px", config.MotionNearMaxStepPx));
@@ -318,6 +324,9 @@ namespace AimbotControlPanel
             ini.Set("Aimbot", "target_selection_mode", config.TargetSelectionMode.ToString(Inv));
             ini.Set("Aimbot", "target_class_filter", config.TargetClassFilter.ToString(Inv));
 
+            ini.Set("AutoFire", "auto_fire_enabled", B(config.AutoFireEnabled));
+            ini.Set("AutoFire", "auto_fire_hotkey", config.AutoFireHotkey.ToString(Inv));
+
             ini.Set("ControlOutput", "control_backend", config.ControlBackend.ToString(Inv));
             ini.Set("ControlOutput", "makcu_port", config.MakcuPort ?? "");
             ini.Set("ControlOutput", "makcu_baud", config.MakcuBaud.ToString(Inv));
@@ -358,20 +367,9 @@ namespace AimbotControlPanel
             ini.Set("ControlStability", "one_euro_beta", F(config.OneEuroBeta));
             ini.Set("ControlStability", "one_euro_d_cutoff", F(config.OneEuroDCutoff));
             ini.Set("ControlStability", "bezier_enabled", B(config.BezierEnabled));
-            ini.Set("ControlStability", "bezier_duration_ms", F(config.BezierDurationMs));
             ini.Set("ControlStability", "bezier_curve_strength", F(config.BezierCurveStrength));
-            ini.Set("ControlStability", "bezier_replan_threshold", F(config.BezierReplanThreshold));
             ini.Set("ControlStability", "control_loop_enabled", B(config.ControlLoopEnabled));
-            ini.Set("ControlStability", "aim_smoothness", Clamp(config.AimSmoothness, 1, 100).ToString(Inv));
-            ini.Set("ControlStability", "motion_advanced_override_enabled", B(config.MotionAdvancedOverrideEnabled));
-            ini.Set("ControlStability", "motion_max_step_px", F(Math.Max(0.0f, config.MotionMaxStepPx)));
-            ini.Set("ControlStability", "motion_near_max_step_px", F(Math.Max(0.0f, config.MotionNearMaxStepPx)));
-            ini.Set("ControlStability", "motion_near_radius_px", F(Math.Max(1.0f, config.MotionNearRadiusPx)));
-            ini.Set("ControlStability", "motion_max_speed_px_s", F(Math.Max(0.0f, config.MotionMaxSpeedPxS)));
-            ini.Set("ControlStability", "motion_max_accel_px_s2", F(Math.Max(0.0f, config.MotionMaxAccelPxS2)));
-            ini.Set("ControlStability", "motion_steps", Clamp(config.MotionSteps, 1, 80).ToString(Inv));
-            ini.Set("ControlStability", "motion_replan_threshold_px", F(Math.Max(0.0f, config.MotionReplanThresholdPx)));
-            ini.Set("ControlStability", "motion_replan_blend", F(Math.Max(0.0f, Math.Min(1.0f, config.MotionReplanBlend))));
+            ini.Set("ControlStability", "aim_smoothness", Clamp(config.AimSmoothness, 0, 100).ToString(Inv));
             ini.Set("ControlStability", "lock_start_max_error_px", F(Math.Max(0.0f, config.LockStartMaxErrorPx)));
             ini.Set("ControlStability", "debug_control_output", B(config.DebugControlOutput));
             ini.Set("ControlStability", "debug_timing_output", B(config.DebugTimingOutput));
@@ -386,7 +384,6 @@ namespace AimbotControlPanel
             ini.Set("Visual", "detect_range_px", config.DetectionRangePx.ToString(Inv));
             ini.Set("Visual", "vsync_enabled", B(config.VsyncEnabled));
 
-            ini.Set("Keybinds", "toggle_menu_key", config.ToggleMenuKey.ToString(Inv));
             ini.Set("Keybinds", "toggle_aimbot_key", config.ToggleAimbotKey.ToString(Inv));
 
             var dir = Path.GetDirectoryName(path);

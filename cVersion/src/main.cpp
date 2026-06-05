@@ -14,14 +14,13 @@
 #include "Detector.h"
 #include "Overlay.h"
 #include "Config.h"
-#include "PIDController.h"
 #include "KalmanTracker.h"
 #include "InputController.h"
 #include "ConfigIO.h"
 #include "RobustTargetTracker.h"
+#include "TargetObservationHandling.h"
 #include "ControlDeadzone.h"
 #include "OneEuroFilter.h"
-#include "BezierMotionPlanner.h"
 #include "ControlLoop.h"
 #include "DebugLogFormatter.h"
 #include "RuntimeArgs.h"
@@ -74,6 +73,42 @@ static void LogMouseOutputEvents(RuntimeLogger& logger, MouseOutputRouter& mouse
     for (const auto& event : mouseOutput.drainEvents()) {
         logger.warn("Control output: " + event);
     }
+}
+
+static bool AutoFireCanPressLeft() {
+    return Config.auto_fire_enabled &&
+           Config.auto_fire_hotkey > 0 &&
+           Config.auto_fire_hotkey != VK_LBUTTON;
+}
+
+static bool SetAutoFireButtonHeld(RuntimeLogger& logger,
+                                  MouseOutputRouter& mouseOutput,
+                                  bool& buttonHeld,
+                                  bool shouldHold,
+                                  std::chrono::steady_clock::time_point& lastFailureLogTime) {
+    if (buttonHeld == shouldHold) {
+        return true;
+    }
+
+    const bool ok = mouseOutput.setLeftButton(shouldHold);
+    LogMouseOutputEvents(logger, mouseOutput);
+    if (shouldHold) {
+        buttonHeld = true;
+    }
+    if (!ok) {
+        const auto now = std::chrono::steady_clock::now();
+        if (lastFailureLogTime == std::chrono::steady_clock::time_point{} ||
+            std::chrono::duration<float>(now - lastFailureLogTime).count() >= 1.0f) {
+            logger.warn("Auto-fire left-button output failed: " + mouseOutput.statusText());
+            lastFailureLogTime = now;
+        }
+        return false;
+    }
+
+    if (!shouldHold) {
+        buttonHeld = false;
+    }
+    return true;
 }
 
 static void ExecuteMakcuBackendTestMove(RuntimeLogger& logger,
@@ -189,6 +224,7 @@ struct TargetPipelineDebug {
     bool freshDetection = false;
     bool lowConfidenceUpdate = false;
     bool lostHold = false;
+    bool suppressed = false;
     float updateDt = 0.0f;
     float filterDt = 0.0f;
     float deadzoneRadiusPx = 0.0f;
@@ -217,6 +253,7 @@ struct ControlPipelineDebug {
     float residualAfterY = 0.0f;
     int quantizedX = 0;
     int quantizedY = 0;
+    bool shouldOutput = false;
     bool outputOk = false;
 };
 
@@ -325,7 +362,9 @@ static ControlPipelineDebug ControlDebugFromLoopStats(const ControlLoopStats& st
     debug.residualAfterY = output.residualAfterY;
     debug.quantizedX = output.quantizedX;
     debug.quantizedY = output.quantizedY;
-    debug.outputOk = output.shouldOutput;
+    debug.motionDt = stats.lastTickMs / 1000.0f;
+    debug.shouldOutput = stats.lastShouldOutput;
+    debug.outputOk = stats.lastOutputOk;
     return debug;
 }
 
@@ -430,6 +469,7 @@ static void LogDetailedDebugFrame(
          << " fresh=" << (targetDebug.freshDetection ? 1 : 0)
          << " low=" << (targetDebug.lowConfidenceUpdate ? 1 : 0)
          << " lostHold=" << (targetDebug.lostHold ? 1 : 0)
+         << " suppressed=" << (targetDebug.suppressed ? 1 : 0)
          << " rawAim=" << DebugLog::formatPoint(targetDebug.rawAim.x, targetDebug.rawAim.y)
          << " outputAim=" << DebugLog::formatPoint(targetDebug.outputAim.x, targetDebug.outputAim.y)
          << " blue=";
@@ -457,6 +497,7 @@ static void LogDetailedDebugFrame(
          << " residualBefore=" << DebugLog::formatPair(controlDebug.residualBeforeX, controlDebug.residualBeforeY)
          << " quantized=(" << controlDebug.quantizedX << "," << controlDebug.quantizedY << ")"
          << " residualAfter=" << DebugLog::formatPair(controlDebug.residualAfterX, controlDebug.residualAfterY)
+         << " shouldOutput=" << (controlDebug.shouldOutput ? 1 : 0)
          << " outputOk=" << (controlDebug.outputOk ? 1 : 0)
          << " controlLoop=" << (Config.control_loop_enabled ? 1 : 0)
          << " effectiveTickMs=" << controlStats.effectiveTickMs
@@ -467,36 +508,23 @@ static void LogDetailedDebugFrame(
 
 // Aimbot controller structure
 struct AimbotController {
-    PIDController pidX;
-    PIDController pidY;
     KalmanTracker tracker;
     RobustTargetTracker targetTracker;
     OneEuroPointFilter aimFilter;
-    BezierMotionPlanner motionPlanner;
-    AimbotControlEngine legacyControlEngine;
+    AimbotControlEngine singleLoopControlEngine;
     
     bool isAiming = false;
     std::optional<std::pair<float, float>> currentTarget;
     KalmanTracker::TrackingState trackingState = KalmanTracker::TrackingState::LOST;
     
-    AimbotController() 
-        : pidX(Config.pid_kp, Config.pid_ki, Config.pid_kd),
-          pidY(Config.pid_kp, Config.pid_ki, Config.pid_kd),
-          tracker(Config.kalman_max_lost_time, 
+    AimbotController()
+        : tracker(Config.kalman_max_lost_time,
                   Config.kalman_reset_threshold,
                   Config.kalman_max_speed,
                   Config.kalman_process_noise,
                   Config.kalman_measurement_noise) {
         m_lastTargetUpdateTime = std::chrono::steady_clock::now();
         m_lastMotionTime = m_lastTargetUpdateTime;
-    }
-    
-    // Update PID parameters
-    void updatePIDParams() {
-        pidX.setParams(Config.pid_kp, Config.pid_ki, Config.pid_kd, 
-                       Config.pid_max_integral, Config.pid_max_output);
-        pidY.setParams(Config.pid_kp, Config.pid_ki, Config.pid_kd,
-                       Config.pid_max_integral, Config.pid_max_output);
     }
     
     // Update Kalman parameters
@@ -509,18 +537,13 @@ struct AimbotController {
     
     // Reset state
     void reset() {
-        pidX.reset();
-        pidY.reset();
         tracker.reset();
         targetTracker.reset();
         aimFilter.reset();
-        motionPlanner.reset();
-        legacyControlEngine.reset();
+        singleLoopControlEngine.reset();
         currentTarget = std::nullopt;
         trackingState = KalmanTracker::TrackingState::LOST;
         m_activeTrackId = -1;
-        m_mouseResidualX = 0.0f;
-        m_mouseResidualY = 0.0f;
         m_currentControlDeadzoneRadiusPx = 0.0f;
         m_lastAimFilterMode = NormalizeAimFilterMode(Config.aim_filter_mode);
         m_lastTargetUpdateTime = std::chrono::steady_clock::now();
@@ -529,11 +552,8 @@ struct AimbotController {
         m_lastControlDebug = {};
     }
 
-    void resetLegacyControl() {
-        legacyControlEngine.reset();
-        motionPlanner.reset();
-        m_mouseResidualX = 0.0f;
-        m_mouseResidualY = 0.0f;
+    void resetSingleLoopControl() {
+        singleLoopControlEngine.reset();
         m_lastMotionTime = std::chrono::steady_clock::now();
         m_lastControlDebug = {};
     }
@@ -557,10 +577,7 @@ struct AimbotController {
         if (aimFilterMode != m_lastAimFilterMode) {
             tracker.reset();
             aimFilter.reset();
-            motionPlanner.reset();
-            pidX.reset();
-            pidY.reset();
-            legacyControlEngine.reset();
+            singleLoopControlEngine.reset();
             m_lastAimFilterMode = aimFilterMode;
         }
 
@@ -579,15 +596,45 @@ struct AimbotController {
 
         auto observation = targetTracker.update(detections, centerX, centerY, dt, options);
         m_lastTargetDebug.trackCount = targetTracker.trackedTargets().size();
+        TargetObservationHandlingInput handlingInput;
+        handlingInput.hasObservation = observation.has_value();
+        handlingInput.suppressed = observation && observation->suppressed;
+        handlingInput.lostHold = observation && observation->lostHold;
+        handlingInput.hadCurrentTarget = currentTarget.has_value();
+        handlingInput.hadActiveTrack = m_activeTrackId >= 0;
+        handlingInput.previousTrackingState = trackingState;
+        const auto handling = DecideTargetObservationHandling(handlingInput);
         if (!observation) {
             currentTarget = std::nullopt;
             m_currentControlDeadzoneRadiusPx = 0.0f;
-            trackingState = KalmanTracker::TrackingState::LOST;
-            tracker.reset();
-            aimFilter.reset();
-            motionPlanner.reset();
-            m_lastControlDebug = {};
-            m_activeTrackId = -1;
+            trackingState = handling.trackingState;
+            if (handling.resetFilters) {
+                tracker.reset();
+                aimFilter.reset();
+            }
+            if (handling.resetControl) {
+                singleLoopControlEngine.reset();
+                m_lastControlDebug = {};
+            }
+            if (handling.clearActiveTrack) {
+                m_activeTrackId = -1;
+            }
+            return currentTarget;
+        }
+
+        if (observation->suppressed) {
+            currentTarget = std::nullopt;
+            m_lastTargetDebug.hasObservation = true;
+            m_lastTargetDebug.trackId = observation->trackId;
+            m_lastTargetDebug.switchedTrack = false;
+            m_lastTargetDebug.freshDetection = observation->freshDetection;
+            m_lastTargetDebug.lowConfidenceUpdate = observation->lowConfidenceUpdate;
+            m_lastTargetDebug.lostHold = observation->lostHold;
+            m_lastTargetDebug.suppressed = true;
+            m_lastTargetDebug.deadzoneRadiusPx = m_currentControlDeadzoneRadiusPx;
+            m_lastTargetDebug.rawAim = observation->aimPoint;
+            m_lastTargetDebug.outputAim = observation->aimPoint;
+            trackingState = handling.trackingState;
             return currentTarget;
         }
 
@@ -596,9 +643,7 @@ struct AimbotController {
             m_activeTrackId = observation->trackId;
             tracker.reset();
             aimFilter.reset();
-            motionPlanner.reset();
-            pidX.reset();
-            pidY.reset();
+            singleLoopControlEngine.reset();
         }
 
         m_currentControlDeadzoneRadiusPx =
@@ -611,6 +656,7 @@ struct AimbotController {
         m_lastTargetDebug.freshDetection = observation->freshDetection;
         m_lastTargetDebug.lowConfidenceUpdate = observation->lowConfidenceUpdate;
         m_lastTargetDebug.lostHold = observation->lostHold;
+        m_lastTargetDebug.suppressed = observation->suppressed;
         m_lastTargetDebug.deadzoneRadiusPx = m_currentControlDeadzoneRadiusPx;
         m_lastTargetDebug.rawAim = observation->aimPoint;
         if (aimFilterMode == AIM_FILTER_ONE_EURO && observation->freshDetection) {
@@ -632,13 +678,12 @@ struct AimbotController {
 
         currentTarget = point;
         m_lastTargetDebug.outputAim = cv::Point2f(point.first, point.second);
-        trackingState = observation->lostHold
-            ? KalmanTracker::TrackingState::PREDICTING
-            : KalmanTracker::TrackingState::TRACKING;
+        trackingState = handling.trackingState;
         return currentTarget;
     }
     
-    // Calculate mouse movement for the legacy single-loop output path.
+    // Calculate mouse movement for the single-loop output path used when the
+    // high-frequency control thread is disabled.
     std::pair<int, int> computeMouseOutputMove(float targetX, float targetY, float centerX, float centerY) {
         const auto now = std::chrono::steady_clock::now();
         float dt = std::chrono::duration<float>(now - m_lastMotionTime).count();
@@ -657,8 +702,9 @@ struct AimbotController {
         snapshot.centerY = centerY;
         snapshot.deadzoneRadiusPx = m_currentControlDeadzoneRadiusPx;
         snapshot.trackId = m_activeTrackId;
+        snapshot.targetVersion = 0;
 
-        const auto output = legacyControlEngine.update(
+        const auto output = singleLoopControlEngine.update(
             snapshot,
             AimbotControlEngineConfigFromGlobal(Config),
             dt);
@@ -683,27 +729,9 @@ struct AimbotController {
         m_lastControlDebug.quantizedY = output.quantizedY;
         m_lastControlDebug.residualAfterX = output.residualAfterX;
         m_lastControlDebug.residualAfterY = output.residualAfterY;
+        m_lastControlDebug.shouldOutput = output.shouldOutput;
 
         return {output.quantizedX, output.quantizedY};
-    }
-
-    std::pair<int, int> quantizeMouseMove(float dx, float dy) {
-        m_lastControlDebug.residualBeforeX = m_mouseResidualX;
-        m_lastControlDebug.residualBeforeY = m_mouseResidualY;
-        m_mouseResidualX += dx;
-        m_mouseResidualY += dy;
-
-        const int ix = static_cast<int>(std::round(m_mouseResidualX));
-        const int iy = static_cast<int>(std::round(m_mouseResidualY));
-
-        m_mouseResidualX -= static_cast<float>(ix);
-        m_mouseResidualY -= static_cast<float>(iy);
-        m_lastControlDebug.quantizedX = ix;
-        m_lastControlDebug.quantizedY = iy;
-        m_lastControlDebug.residualAfterX = m_mouseResidualX;
-        m_lastControlDebug.residualAfterY = m_mouseResidualY;
-
-        return {ix, iy};
     }
 
     KalmanTracker::TrackingState getTrackingState() const {
@@ -737,8 +765,6 @@ struct AimbotController {
 private:
     int m_activeTrackId = -1;
     int m_lastAimFilterMode = AIM_FILTER_ONE_EURO;
-    float m_mouseResidualX = 0.0f;
-    float m_mouseResidualY = 0.0f;
     float m_currentControlDeadzoneRadiusPx = 0.0f;
     TargetPipelineDebug m_lastTargetDebug;
     ControlPipelineDebug m_lastControlDebug;
@@ -864,9 +890,12 @@ int main(int argc, char** argv) {
     GetFileWriteTime(configPath, lastConfigWriteTime);
     auto lastConfigPollTime = std::chrono::steady_clock::now();
     auto lastMouseOutputFailureLogTime = std::chrono::steady_clock::time_point{};
+    auto lastAutoFireOutputFailureLogTime = std::chrono::steady_clock::time_point{};
     std::uint64_t frameIndex = 0;
+    std::uint64_t lastPublishedTargetVersion = 0;
     int debugFrameCounter = 0;
     int timingFrameCounter = 0;
+    bool singleLoopAutoFireButtonHeld = false;
     
     // Hotkey state tracking
     bool lastToggleAimbot = false;
@@ -884,6 +913,8 @@ int main(int argc, char** argv) {
             DispatchMessage(&msg);
             if (msg.message == WM_QUIT) {
                 controlLoop.stop();
+                SetAutoFireButtonHeld(runtimeLogger, mouseOutput, singleLoopAutoFireButtonHeld, false,
+                                      lastAutoFireOutputFailureLogTime);
                 return 0;
             }
         }
@@ -900,9 +931,15 @@ int main(int argc, char** argv) {
                 FileTimeChanged(currentConfigWriteTime, lastConfigWriteTime)) {
                 if (ConfigIO::Load(configPath)) {
                     lastConfigWriteTime = currentConfigWriteTime;
+                    controlLoop.setAutoFireHotkeyPressed(false);
+                    controlLoop.publishTarget(ControlTargetSnapshot{});
+                    controlLoop.stop();
+                    SetAutoFireButtonHeld(runtimeLogger, mouseOutput, singleLoopAutoFireButtonHeld, false,
+                                          lastAutoFireOutputFailureLogTime);
                     mouseOutputConfig = MouseOutputConfigFromGlobal(Config);
                     mouseOutput.configure(mouseOutputConfig);
                     controlLoop.configure(ControlLoopConfigFromGlobal(Config));
+                    controlLoop.start();
                     runtimeLogger.info("Runtime config reloaded.");
                     LogMouseOutputConfig(runtimeLogger, mouseOutputConfig);
                     if (mouseOutputConfig.backend == MouseOutputBackend::Makcu) {
@@ -938,6 +975,7 @@ int main(int argc, char** argv) {
             if (!Config.aimbot_enabled) {
                 aimbot.reset();
                 controlLoop.publishTarget(ControlTargetSnapshot{});
+                lastPublishedTargetVersion = 0;
             }
         }
         lastToggleAimbot = curToggleAimbot;
@@ -958,13 +996,13 @@ int main(int argc, char** argv) {
 
         // Sync parameters from Config to AimbotController (in case GUI changed them)
         auto syncTimingStart = TimingStart(timing);
-        aimbot.updatePIDParams();
         aimbot.updateKalmanParams();
         AddTimingMs(timing, timing.syncMs, syncTimingStart);
 
         // Aimbot logic
         bool aimingActive = false;
         bool hotkeyPressed = false;
+        bool autoFireHotkeyPressed = false;
         bool windowOk = false;
         bool outputOk = false;
         std::optional<std::pair<float, float>> trackedTarget = std::nullopt;
@@ -972,7 +1010,12 @@ int main(int argc, char** argv) {
         if (Config.aimbot_enabled) {
             // Check aimbot conditions
             inputTimingStart = TimingStart(timing);
-            hotkeyPressed = InputController::isKeyPressed(Config.aimbot_hotkey);
+            const bool aimHotkeyPressed = InputController::isKeyPressed(Config.aimbot_hotkey);
+            autoFireHotkeyPressed = Config.auto_fire_enabled &&
+                                    Config.auto_fire_hotkey > 0 &&
+                                    InputController::isKeyPressed(Config.auto_fire_hotkey);
+            hotkeyPressed = aimHotkeyPressed || autoFireHotkeyPressed;
+            controlLoop.setAutoFireHotkeyPressed(autoFireHotkeyPressed);
             windowOk = !Config.require_foreground || 
                        (GetForegroundWindow() != overlay.GetHwnd());
             AddTimingMs(timing, timing.inputMs, inputTimingStart);
@@ -1004,11 +1047,13 @@ int main(int argc, char** argv) {
                         snapshot.centerY = centerY;
                         snapshot.deadzoneRadiusPx = aimbot.currentControlDeadzoneRadiusPx();
                         snapshot.trackId = aimbot.activeTrackId();
+                        snapshot.targetVersion = frameIndex + 1;
+                        lastPublishedTargetVersion = snapshot.targetVersion;
                         controlLoop.publishTarget(snapshot);
                         outputOk = true;
                         AddTimingMs(timing, timing.controlMs, controlTimingStart);
                     } else {
-                        // Legacy fallback path: output once per detection loop.
+                        // Single-loop path: output once per detection loop.
                         auto controlTimingStart = TimingStart(timing);
                         auto [moveX, moveY] = aimbot.computeMouseOutputMove(
                             trackedTarget->first, trackedTarget->second,
@@ -1023,7 +1068,6 @@ int main(int argc, char** argv) {
                         } else {
                             outputOk = true;
                         }
-                        aimbot.setLastOutputOk(outputOk);
                         if (!outputOk && (moveX != 0 || moveY != 0)) {
                             const auto failureNow = std::chrono::steady_clock::now();
                             if (lastMouseOutputFailureLogTime == std::chrono::steady_clock::time_point{} ||
@@ -1032,22 +1076,69 @@ int main(int argc, char** argv) {
                                 lastMouseOutputFailureLogTime = failureNow;
                             }
                         }
+                        const ControlPipelineDebug& controlDebug = aimbot.lastControlDebug();
+                        const bool shouldHoldLeft = AutoFireCanPressLeft() &&
+                                                    autoFireHotkeyPressed &&
+                                                    controlDebug.computed &&
+                                                    controlDebug.insideDeadzone;
+                        const bool autoFireOutputOk = SetAutoFireButtonHeld(
+                            runtimeLogger,
+                            mouseOutput,
+                            singleLoopAutoFireButtonHeld,
+                            shouldHoldLeft,
+                            lastAutoFireOutputFailureLogTime);
+                        outputOk = outputOk && autoFireOutputOk;
+                        aimbot.setLastOutputOk(outputOk);
                         AddTimingMs(timing, timing.outputMs, outputTimingStart);
                     }
                 } else {
-                    controlLoop.publishTarget(ControlTargetSnapshot{});
-                    aimbot.resetLegacyControl();
+                    if (aimbot.lastTargetDebug().suppressed) {
+                        ControlTargetSnapshot snapshot;
+                        snapshot.valid = true;
+                        snapshot.aimingActive = true;
+                        snapshot.hotkeyPressed = hotkeyPressed;
+                        snapshot.windowOk = windowOk;
+                        snapshot.suppressOutput = true;
+                        snapshot.targetX = centerX;
+                        snapshot.targetY = centerY;
+                        snapshot.centerX = centerX;
+                        snapshot.centerY = centerY;
+                        snapshot.deadzoneRadiusPx = aimbot.currentControlDeadzoneRadiusPx();
+                        snapshot.trackId = aimbot.activeTrackId();
+                        snapshot.targetVersion = lastPublishedTargetVersion;
+                        controlLoop.publishTarget(snapshot);
+                        outputOk = true;
+                    } else {
+                        controlLoop.publishTarget(ControlTargetSnapshot{});
+                        lastPublishedTargetVersion = 0;
+                        aimbot.resetSingleLoopControl();
+                    }
+                    if (!Config.control_loop_enabled) {
+                        SetAutoFireButtonHeld(runtimeLogger, mouseOutput, singleLoopAutoFireButtonHeld, false,
+                                              lastAutoFireOutputFailureLogTime);
+                    }
                 }
             } else {
                 if (aimbot.isAiming) {
                     aimbot.isAiming = false;
                     aimbot.reset();
                     controlLoop.publishTarget(ControlTargetSnapshot{});
+                    lastPublishedTargetVersion = 0;
                     std::cout << "Aiming: OFF" << std::endl;
+                }
+                if (!Config.control_loop_enabled) {
+                    SetAutoFireButtonHeld(runtimeLogger, mouseOutput, singleLoopAutoFireButtonHeld, false,
+                                          lastAutoFireOutputFailureLogTime);
                 }
             }
         } else {
+            controlLoop.setAutoFireHotkeyPressed(false);
             controlLoop.publishTarget(ControlTargetSnapshot{});
+            lastPublishedTargetVersion = 0;
+            if (!Config.control_loop_enabled) {
+                SetAutoFireButtonHeld(runtimeLogger, mouseOutput, singleLoopAutoFireButtonHeld, false,
+                                      lastAutoFireOutputFailureLogTime);
+            }
         }
         LogMouseOutputEvents(runtimeLogger, mouseOutput);
 
@@ -1139,6 +1230,9 @@ int main(int argc, char** argv) {
         }
 
         if (timing.enabled && ++timingFrameCounter % 30 == 0) {
+            const bool timingOutputOk = Config.control_loop_enabled
+                ? controlStatsSnapshot.lastOutputOk
+                : outputOk;
             LogTimingFrame(
                 frameIndex,
                 timing,
@@ -1148,10 +1242,12 @@ int main(int argc, char** argv) {
                 captureOk,
                 detections.size(),
                 aimingActive,
-                outputOk);
+                timingOutputOk);
         }
     }
 
     controlLoop.stop();
+    SetAutoFireButtonHeld(runtimeLogger, mouseOutput, singleLoopAutoFireButtonHeld, false,
+                          lastAutoFireOutputFailureLogTime);
     return 0;
 }

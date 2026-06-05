@@ -46,6 +46,10 @@ struct GlobalConfig {
     // 0x06 = Mouse5 (Forward), 0x05 = Mouse4 (Back)
     // 0x02 = Right click, 0x01 = Left click
     int aimbot_hotkey = 0x06;  // Default: Mouse5
+
+    // Auto-fire triggerbot. Holding this hotkey also activates target tracking.
+    bool auto_fire_enabled = true;
+    int auto_fire_hotkey = 0x04;  // Default: middle mouse
     
     // Whether to require foreground window for aimbot
     bool require_foreground = true;
@@ -88,12 +92,12 @@ struct GlobalConfig {
     int aim_filter_mode = AIM_FILTER_ONE_EURO; // 0=off, 1=One Euro, 2=Kalman
     float tracker_low_conf_thres = 0.10f;   // Low-conf boxes may update existing tracks only
     float tracker_match_distance = 120.0f;  // Max aim-point distance for same-target association
-    float tracker_max_lost_time = 0.25f;    // Hold locked target briefly after missed detections
-    float tracker_active_bonus = 0.50f;     // Current-target score bonus to prevent target hopping
-    float tracker_switch_margin = 0.10f;    // New target must exceed active score by this fraction
+    float tracker_max_lost_time = 0.25f;    // Deprecated compatibility key ignored by Aimmy-style sticky
+    float tracker_active_bonus = 0.50f;     // Deprecated compatibility key ignored by Aimmy-style sticky
+    float tracker_switch_margin = 0.10f;    // Deprecated compatibility key ignored by Aimmy-style sticky
     float tracker_deadzone_percent = 20.0f; // Control-output deadzone radius as % of target box width
-    bool tracker_strict_lock = true;        // While aiming, only update the locked track until it times out
-    bool tracker_require_release_to_reacquire = true; // After timeout, wait for hotkey release before a new lock
+    bool tracker_strict_lock = true;        // Deprecated compatibility key ignored by Aimmy-style sticky
+    bool tracker_require_release_to_reacquire = true; // Deprecated compatibility key ignored by Aimmy-style sticky
 
     bool one_euro_enabled = true;           // Deprecated mirror of aim_filter_mode == 1
     float one_euro_min_cutoff = 2.0f;       // Lower = smoother, higher = more responsive
@@ -101,12 +105,12 @@ struct GlobalConfig {
     float one_euro_d_cutoff = 1.0f;         // Derivative smoothing
 
     bool bezier_enabled = true;
-    float bezier_duration_ms = 25.0f;       // Short receding-horizon mouse trajectory duration
+    float bezier_duration_ms = 25.0f;       // Deprecated compatibility key; smoothness now controls path steps
     float bezier_curve_strength = 0.25f;    // Bezier handle length relative to requested move
-    float bezier_replan_threshold = 12.0f;  // Replan if requested move changes by this many pixels
+    float bezier_replan_threshold = 12.0f;  // Deprecated compatibility key
     bool control_loop_enabled = true;
-    int aim_smoothness = 50;                // 1=fast/coarse, 100=slow/silky
-    bool motion_advanced_override_enabled = false; // Let motion_* override smoothness-derived tuning
+    int aim_smoothness = 50;                // 0=pure PID, 1=one-step path, 100=slow/silky path
+    bool motion_advanced_override_enabled = false; // Deprecated compatibility key; motion_* is not used by default control
     float motion_max_step_px = 6.0f;
     float motion_near_max_step_px = 2.5f;
     float motion_near_radius_px = 40.0f;
@@ -129,7 +133,7 @@ struct GlobalConfig {
     
     // ==================== Keybinds ====================
     // (Virtual Key Codes)
-    int toggle_menu_key = 0x50;     // 'P' key to toggle menu
+    int toggle_menu_key = 0x50;     // Deprecated compatibility key; in-game settings menu was removed
     int toggle_aimbot_key = 0;      // Disabled by default so aimbot stays enabled
     
     // ==================== Performance Settings ====================

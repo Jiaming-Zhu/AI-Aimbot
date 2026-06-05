@@ -61,6 +61,12 @@ public:
         file << "target_class_filter=" << Config.target_class_filter << "\n";
         file << "\n";
 
+        // Auto Fire
+        file << "[AutoFire]\n";
+        file << "auto_fire_enabled=" << (Config.auto_fire_enabled ? 1 : 0) << "\n";
+        file << "auto_fire_hotkey=" << Config.auto_fire_hotkey << "\n";
+        file << "\n";
+
         // Control Output
         file << "[ControlOutput]\n";
         file << "control_backend=" << Config.control_backend << "\n";
@@ -110,21 +116,9 @@ public:
         file << "one_euro_beta=" << Config.one_euro_beta << "\n";
         file << "one_euro_d_cutoff=" << Config.one_euro_d_cutoff << "\n";
         file << "bezier_enabled=" << (Config.bezier_enabled ? 1 : 0) << "\n";
-        file << "bezier_duration_ms=" << Config.bezier_duration_ms << "\n";
         file << "bezier_curve_strength=" << Config.bezier_curve_strength << "\n";
-        file << "bezier_replan_threshold=" << Config.bezier_replan_threshold << "\n";
         file << "control_loop_enabled=" << (Config.control_loop_enabled ? 1 : 0) << "\n";
         file << "aim_smoothness=" << Config.aim_smoothness << "\n";
-        file << "motion_advanced_override_enabled="
-             << (Config.motion_advanced_override_enabled ? 1 : 0) << "\n";
-        file << "motion_max_step_px=" << Config.motion_max_step_px << "\n";
-        file << "motion_near_max_step_px=" << Config.motion_near_max_step_px << "\n";
-        file << "motion_near_radius_px=" << Config.motion_near_radius_px << "\n";
-        file << "motion_max_speed_px_s=" << Config.motion_max_speed_px_s << "\n";
-        file << "motion_max_accel_px_s2=" << Config.motion_max_accel_px_s2 << "\n";
-        file << "motion_steps=" << Config.motion_steps << "\n";
-        file << "motion_replan_threshold_px=" << Config.motion_replan_threshold_px << "\n";
-        file << "motion_replan_blend=" << Config.motion_replan_blend << "\n";
         file << "lock_start_max_error_px=" << Config.lock_start_max_error_px << "\n";
         file << "debug_control_output=" << (Config.debug_control_output ? 1 : 0) << "\n";
         file << "debug_timing_output=" << (Config.debug_timing_output ? 1 : 0) << "\n";
@@ -145,7 +139,6 @@ public:
         
         // Keybinds
         file << "[Keybinds]\n";
-        file << "toggle_menu_key=" << Config.toggle_menu_key << "\n";
         file << "toggle_aimbot_key=" << Config.toggle_aimbot_key << "\n";
         
         file.close();
@@ -201,6 +194,10 @@ public:
                 else if (key == "aim_offset_y") Config.aim_offset_y = std::stof(value);
                 else if (key == "target_selection_mode") Config.target_selection_mode = std::stoi(value);
                 else if (key == "target_class_filter") Config.target_class_filter = std::stoi(value);
+
+                // Auto Fire
+                else if (key == "auto_fire_enabled") Config.auto_fire_enabled = (std::stoi(value) != 0);
+                else if (key == "auto_fire_hotkey") Config.auto_fire_hotkey = std::stoi(value);
 
                 // Control Output
                 else if (key == "control_backend") Config.control_backend = std::stoi(value);
@@ -307,9 +304,10 @@ private:
             Config.makcu_protocol = 0;
         }
         Config.aim_filter_mode = NormalizeAimFilterMode(Config.aim_filter_mode);
+        Config.auto_fire_hotkey = std::max(0, Config.auto_fire_hotkey);
         Config.robust_tracking_enabled = true;
         Config.one_euro_enabled = (Config.aim_filter_mode == AIM_FILTER_ONE_EURO);
-        Config.aim_smoothness = std::max(1, std::min(Config.aim_smoothness, 100));
+        Config.aim_smoothness = std::max(0, std::min(Config.aim_smoothness, 100));
         Config.motion_max_step_px = std::max(0.0f, Config.motion_max_step_px);
         Config.motion_near_max_step_px = std::max(0.0f, Config.motion_near_max_step_px);
         Config.motion_near_radius_px = std::max(1.0f, Config.motion_near_radius_px);

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "MotionLimiter.h"
+#include "MotionTypes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,22 +10,12 @@ struct MotionStepperConfig {
     int steps = 12;
     bool bezierEnabled = true;
     float curveStrength = 0.16f;
-    float replanThresholdPx = 35.0f;
-    float replanBlend = 0.35f;
 };
 
 class MotionStepper {
 public:
     void replan(MotionVec2 desiredMove, const MotionStepperConfig& config) {
-        MotionVec2 plannedMove = desiredMove;
-        if (!m_remaining.empty() &&
-            MotionLength(desiredMove - m_lastDesired) <= std::max(0.0f, config.replanThresholdPx)) {
-            const float blend = std::max(0.0f, std::min(1.0f, config.replanBlend));
-            plannedMove = m_lastDesired * (1.0f - blend) + desiredMove * blend;
-        }
-
-        m_lastDesired = plannedMove;
-        buildPath(plannedMove, config);
+        buildPath(desiredMove, config);
     }
 
     MotionVec2 next() {
@@ -42,7 +32,6 @@ public:
     void reset() {
         m_remaining.clear();
         m_index = 0;
-        m_lastDesired = {};
     }
 
 private:
@@ -79,5 +68,4 @@ private:
 
     std::vector<MotionVec2> m_remaining;
     size_t m_index = 0;
-    MotionVec2 m_lastDesired{};
 };

@@ -38,3 +38,19 @@ std::vector<uint8_t> MakcuProtocol::BuildAsciiMove(int dx, int dy, int segments)
 
     return bytesFromString(command.str());
 }
+
+std::vector<uint8_t> MakcuProtocol::BuildLeftButton(MakcuProtocolType protocol, bool down) {
+    switch (protocol) {
+    case MakcuProtocolType::Ascii:
+        return BuildAsciiLeftButton(down);
+    case MakcuProtocolType::V2Unsupported:
+    default:
+        return {};
+    }
+}
+
+std::vector<uint8_t> MakcuProtocol::BuildAsciiLeftButton(bool down) {
+    std::ostringstream command;
+    command << "km.left(" << (down ? 1 : 0) << ")\r\n";
+    return bytesFromString(command.str());
+}

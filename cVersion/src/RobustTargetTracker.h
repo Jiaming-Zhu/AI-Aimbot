@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <optional>
 #include <vector>
 
@@ -16,6 +15,7 @@ struct TargetTrackerOptions {
     float aimOffsetY = 0.2f;
     float matchDistancePx = 120.0f;
     float matchIouThreshold = 0.02f;
+    // Deprecated compatibility knobs ignored by Aimmy-style sticky tracking.
     float maxLostTimeSec = 0.08f;
     float activeTrackBonus = 0.50f;
     float switchMargin = 0.10f;
@@ -30,6 +30,7 @@ struct TargetObservation {
     bool freshDetection = false;
     bool lowConfidenceUpdate = false;
     bool lostHold = false;
+    bool suppressed = false;
 };
 
 struct TrackedTarget {
@@ -54,124 +55,99 @@ public:
         float dtSeconds,
         const TargetTrackerOptions& options)
     {
-        const float dt = std::max(0.0f, dtSeconds);
-        if (!options.requireReleaseToReacquire) {
-            m_lockoutUntilReset = false;
-        }
-        if (m_lockoutUntilReset && options.requireReleaseToReacquire) {
-            return std::nullopt;
-        }
-
-        updateTracks(detections, dt, options);
-
-        if (m_hasActive) {
-            TrackState* active = findTrack(m_activeTrackId);
-            if (active) {
-                if (!active->lost) {
-                    if (!options.strictLock) {
-                        maybeSwitchActive(centerX, centerY, options);
-                        active = findTrack(m_activeTrackId);
-                    }
-                    if (!active) {
-                        return std::nullopt;
-                    }
-                    return makeObservation(*active, false);
-                }
-
-                if (active->lostTime <= options.maxLostTimeSec) {
-                    return makeObservation(*active, true);
-                }
-
-                if (options.requireReleaseToReacquire) {
-                    m_lockoutUntilReset = true;
-                    return std::nullopt;
-                }
-            } else if (options.requireReleaseToReacquire) {
-                m_lockoutUntilReset = true;
+        (void)dtSeconds;
+        if (!m_hasActive) {
+            const int highIndex = nearestHighConfidenceDetection(
+                detections, centerX, centerY, options);
+            if (highIndex < 0) {
                 return std::nullopt;
             }
-
-            m_hasActive = false;
-            m_activeTrackId = -1;
+            createTrack(detections[static_cast<size_t>(highIndex)], options);
+            return makeObservation(m_active, false, false);
         }
 
-        TrackState* selected = chooseBestAvailableTrack(centerX, centerY, options);
-        if (!selected) {
-            return std::nullopt;
+        beginFrame();
+
+        const int sameIndex = nearestSameDetection(detections, options);
+        if (sameIndex >= 0) {
+            applyDetection(detections[static_cast<size_t>(sameIndex)], options);
+            m_consecutiveMismatches = 0;
+            return makeObservation(m_active, false, false);
         }
 
-        m_hasActive = true;
-        m_activeTrackId = selected->id;
-        return makeObservation(*selected, false);
+        const int highIndex = nearestHighConfidenceDetection(
+            detections, centerX, centerY, options);
+        if (highIndex >= 0) {
+            const Detection& candidate = detections[static_cast<size_t>(highIndex)];
+            ++m_consecutiveMismatches;
+            const cv::Point2f candidateAim = candidate.getAimPoint(options.aimOffsetY);
+            if (distance(candidateAim, {centerX, centerY}) < options.matchDistancePx * 0.5f ||
+                m_consecutiveMismatches >= 3) {
+                createTrack(candidate, options);
+                return makeObservation(m_active, false, false);
+            }
+
+            m_active.lost = false;
+            ++m_active.age;
+            return makeObservation(m_active, false, true);
+        }
+
+        m_consecutiveMismatches = 0;
+        return ghostOrExpire();
     }
 
     void reset() {
-        m_tracks.clear();
+        m_active = {};
         m_hasActive = false;
-        m_activeTrackId = -1;
         m_nextTrackId = 1;
-        m_lockoutUntilReset = false;
+        m_consecutiveMismatches = 0;
     }
 
-    int activeTrackId() const { return m_activeTrackId; }
+    int activeTrackId() const {
+        return m_hasActive ? m_active.id : -1;
+    }
 
     std::vector<TrackedTarget> trackedTargets() const {
-        std::vector<TrackedTarget> targets;
-        targets.reserve(m_tracks.size());
-        for (const auto& track : m_tracks) {
-            TrackedTarget target;
-            target.trackId = track.id;
-            target.aimPoint = track.aimPoint;
-            target.detection = track.detection;
-            target.freshDetection = track.freshDetection;
-            target.lowConfidenceUpdate = track.lowConfidenceUpdate;
-            target.lost = track.lost;
-            target.active = m_hasActive && track.id == m_activeTrackId;
-            target.lostTime = track.lostTime;
-            target.age = track.age;
-            target.hits = track.hits;
-            targets.push_back(target);
+        if (!m_hasActive) {
+            return {};
         }
-        return targets;
+
+        TrackedTarget target;
+        target.trackId = m_active.id;
+        target.aimPoint = m_active.aimPoint;
+        target.detection = m_active.detection;
+        target.freshDetection = m_active.freshDetection;
+        target.lowConfidenceUpdate = m_active.lowConfidenceUpdate;
+        target.lost = m_active.lost;
+        target.active = true;
+        target.lostTime = static_cast<float>(m_active.missingFrames);
+        target.age = m_active.age;
+        target.hits = m_active.hits;
+        return {target};
     }
 
 private:
     struct TrackState {
         int id = -1;
+        Detection realDetection{};
         Detection detection{};
-        cv::Point2f rawAimPoint{};
+        cv::Point2f realAimPoint{};
         cv::Point2f aimPoint{};
-        cv::Point2f velocity{};
+        cv::Point2f velocityPxPerFrame{};
         bool lost = false;
         bool freshDetection = false;
         bool lowConfidenceUpdate = false;
-        float lostTime = 0.0f;
+        int missingFrames = 0;
         int age = 0;
         int hits = 0;
-    };
-
-    struct MatchCandidate {
-        size_t trackIndex = 0;
-        int detectionIndex = -1;
-        float score = 0.0f;
     };
 
     static bool acceptsClass(const Detection& det, const TargetTrackerOptions& options) {
         return options.classFilter < 0 || det.class_id == options.classFilter;
     }
 
-    static float boxIou(const cv::Rect& a, const cv::Rect& b) {
-        const int x1 = std::max(a.x, b.x);
-        const int y1 = std::max(a.y, b.y);
-        const int x2 = std::min(a.x + a.width, b.x + b.width);
-        const int y2 = std::min(a.y + a.height, b.y + b.height);
-        const int iw = std::max(0, x2 - x1);
-        const int ih = std::max(0, y2 - y1);
-        const float inter = static_cast<float>(iw * ih);
-        const float areaA = static_cast<float>(std::max(0, a.width) * std::max(0, a.height));
-        const float areaB = static_cast<float>(std::max(0, b.width) * std::max(0, b.height));
-        const float uni = areaA + areaB - inter;
-        return uni > 0.0f ? inter / uni : 0.0f;
+    static bool hasUsableBox(const Detection& det) {
+        return det.box.width > 1 && det.box.height > 1;
     }
 
     static float distanceSq(const cv::Point2f& a, const cv::Point2f& b) {
@@ -180,246 +156,158 @@ private:
         return dx * dx + dy * dy;
     }
 
-    static bool passesStrictActiveGate(
-        const TrackState& track,
-        float distSq,
-        float iou,
-        const TargetTrackerOptions& options)
-    {
-        const float boxScale =
-            std::sqrt(static_cast<float>(std::max(1, track.detection.getArea())));
-        const float strictDistance =
-            std::min(options.matchDistancePx, std::max(24.0f, boxScale * 0.85f));
-        const float strictIou = std::max(options.matchIouThreshold, 0.15f);
-        const float strictDistanceSq = strictDistance * strictDistance;
-        return distSq <= strictDistanceSq || iou >= strictIou;
+    static float distance(const cv::Point2f& a, const cv::Point2f& b) {
+        return std::sqrt(distanceSq(a, b));
     }
 
-    static float selectionScore(
-        const Detection& det,
+    static float clampFloat(float value, float low, float high) {
+        return std::max(low, std::min(value, high));
+    }
+
+    int nearestHighConfidenceDetection(
+        const std::vector<Detection>& detections,
         float centerX,
         float centerY,
-        const TargetTrackerOptions& options)
-    {
-        const cv::Point2f aim = det.getAimPoint(options.aimOffsetY);
-        const float dx = aim.x - centerX;
-        const float dy = aim.y - centerY;
-        const float dist = std::sqrt(dx * dx + dy * dy);
-        const float distanceScale = std::max(1.0f, options.matchDistancePx);
-        const float closeScore = 1.0f / (1.0f + dist / distanceScale);
-        const float areaScore = std::min(1.0f, std::sqrt(static_cast<float>(det.getArea())) / 240.0f);
-
-        switch (options.selectionMode) {
-            case 1:
-                return det.confidence + closeScore * 0.15f + areaScore * 0.05f;
-            case 2:
-                return areaScore + det.confidence * 0.15f + closeScore * 0.05f;
-            case 0:
-            default:
-                return closeScore + det.confidence * 0.10f + areaScore * 0.05f;
-        }
-    }
-
-    std::vector<int> collectCandidates(
-        const std::vector<Detection>& detections,
         const TargetTrackerOptions& options) const
     {
-        std::vector<int> candidates;
+        int bestIndex = -1;
+        float bestDistSq = 0.0f;
+        const cv::Point2f center{centerX, centerY};
         for (size_t i = 0; i < detections.size(); ++i) {
             const Detection& det = detections[i];
             if (!acceptsClass(det, options)) continue;
-            if (det.confidence < options.lowConfThreshold) continue;
-            if (det.box.width <= 1 || det.box.height <= 1) continue;
-            candidates.push_back(static_cast<int>(i));
-        }
-        return candidates;
-    }
+            if (!hasUsableBox(det)) continue;
+            if (det.confidence < options.confThreshold) continue;
 
-    void updateTracks(
-        const std::vector<Detection>& detections,
-        float dt,
-        const TargetTrackerOptions& options)
-    {
-        const std::vector<int> candidates = collectCandidates(detections, options);
-        for (auto& track : m_tracks) {
-            track.freshDetection = false;
-            track.lowConfidenceUpdate = false;
-        }
-
-        std::vector<MatchCandidate> possibleMatches;
-        possibleMatches.reserve(m_tracks.size() * candidates.size());
-        const float maxDistanceSq = options.matchDistancePx * options.matchDistancePx;
-        const float predictionDt = std::min(dt, 0.1f);
-
-        for (size_t trackIndex = 0; trackIndex < m_tracks.size(); ++trackIndex) {
-            const TrackState& track = m_tracks[trackIndex];
-            const cv::Point2f predictedAim = track.rawAimPoint + track.velocity * predictionDt;
-
-            for (int detectionIndex : candidates) {
-                const Detection& det = detections[detectionIndex];
-                const cv::Point2f aim = det.getAimPoint(options.aimOffsetY);
-                const float distSq = distanceSq(aim, predictedAim);
-                const float iou = boxIou(det.box, track.detection.box);
-                const bool strictActiveMatch =
-                    options.strictLock && m_hasActive && track.id == m_activeTrackId;
-                if (strictActiveMatch) {
-                    if (!passesStrictActiveGate(track, distSq, iou, options)) continue;
-                } else if (distSq > maxDistanceSq && iou < options.matchIouThreshold) {
-                    continue;
-                }
-
-                const float distanceScore =
-                    1.0f - std::min(1.0f, std::sqrt(distSq) / std::max(1.0f, options.matchDistancePx));
-                const float score = iou * 1.5f + distanceScore + det.confidence * 0.10f;
-                possibleMatches.push_back({trackIndex, detectionIndex, score});
+            const float distSq = distanceSq(det.getAimPoint(options.aimOffsetY), center);
+            if (bestIndex < 0 || distSq < bestDistSq) {
+                bestIndex = static_cast<int>(i);
+                bestDistSq = distSq;
             }
         }
-
-        std::sort(
-            possibleMatches.begin(),
-            possibleMatches.end(),
-            [](const MatchCandidate& a, const MatchCandidate& b) {
-                return a.score > b.score;
-            });
-
-        std::vector<bool> usedTracks(m_tracks.size(), false);
-        std::vector<bool> usedDetections(detections.size(), false);
-
-        for (const auto& match : possibleMatches) {
-            if (usedTracks[match.trackIndex] || usedDetections[match.detectionIndex]) continue;
-            applyDetectionToTrack(
-                m_tracks[match.trackIndex],
-                detections[match.detectionIndex],
-                dt,
-                options);
-            usedTracks[match.trackIndex] = true;
-            usedDetections[match.detectionIndex] = true;
-        }
-
-        for (size_t i = 0; i < m_tracks.size(); ++i) {
-            if (usedTracks[i]) continue;
-            TrackState& track = m_tracks[i];
-            track.lost = true;
-            track.lostTime += dt;
-            ++track.age;
-        }
-
-        m_tracks.erase(
-            std::remove_if(
-                m_tracks.begin(),
-                m_tracks.end(),
-                [&](const TrackState& track) {
-                    if (track.lostTime <= options.maxLostTimeSec) return false;
-                    return !(options.requireReleaseToReacquire && m_hasActive && track.id == m_activeTrackId);
-                }),
-            m_tracks.end());
-
-        for (int detectionIndex : candidates) {
-            if (usedDetections[detectionIndex]) continue;
-            const Detection& det = detections[detectionIndex];
-            if (det.confidence < options.confThreshold) continue;
-            createTrack(det, options);
-        }
+        return bestIndex;
     }
 
-    void applyDetectionToTrack(
-        TrackState& track,
-        const Detection& det,
-        float dt,
-        const TargetTrackerOptions& options)
+    int nearestSameDetection(
+        const std::vector<Detection>& detections,
+        const TargetTrackerOptions& options) const
     {
-        const cv::Point2f newRawAim = det.getAimPoint(options.aimOffsetY);
-        if (dt > 0.0001f) {
-            track.velocity = (newRawAim - track.rawAimPoint) * (1.0f / dt);
-        } else {
-            track.velocity = {};
-        }
+        int bestIndex = -1;
+        float bestDistSq = 0.0f;
+        for (size_t i = 0; i < detections.size(); ++i) {
+            const Detection& det = detections[i];
+            if (!acceptsClass(det, options)) continue;
+            if (!hasUsableBox(det)) continue;
+            if (det.confidence < options.lowConfThreshold) continue;
+            if (!isSameTarget(det, options)) continue;
 
-        track.detection = det;
-        track.rawAimPoint = newRawAim;
-        track.aimPoint = newRawAim;
-        track.lost = false;
-        track.freshDetection = true;
-        track.lowConfidenceUpdate = det.confidence < options.confThreshold;
-        track.lostTime = 0.0f;
-        ++track.age;
-        ++track.hits;
+            const float distSq = distanceSq(det.getAimPoint(options.aimOffsetY), m_active.aimPoint);
+            if (bestIndex < 0 || distSq < bestDistSq) {
+                bestIndex = static_cast<int>(i);
+                bestDistSq = distSq;
+            }
+        }
+        return bestIndex;
+    }
+
+    bool isSameTarget(const Detection& candidate, const TargetTrackerOptions& options) const {
+        if (!m_hasActive) return false;
+
+        const int oldArea = std::max(1, m_active.realDetection.getArea());
+        const int newArea = std::max(1, candidate.getArea());
+        const float sizeRatio =
+            static_cast<float>(std::min(oldArea, newArea)) /
+            static_cast<float>(std::max(oldArea, newArea));
+        if (sizeRatio <= 0.5f) return false;
+
+        const float matchRadius = std::sqrt(static_cast<float>(oldArea)) * 3.0f;
+        const cv::Point2f candidateAim = candidate.getAimPoint(options.aimOffsetY);
+        return distance(candidateAim, m_active.aimPoint) < matchRadius;
+    }
+
+    void beginFrame() {
+        m_active.freshDetection = false;
+        m_active.lowConfidenceUpdate = false;
     }
 
     void createTrack(const Detection& det, const TargetTrackerOptions& options) {
-        TrackState track;
-        track.id = m_nextTrackId++;
-        track.detection = det;
-        track.rawAimPoint = det.getAimPoint(options.aimOffsetY);
-        track.aimPoint = track.rawAimPoint;
-        track.velocity = {};
-        track.lost = false;
-        track.freshDetection = true;
-        track.lowConfidenceUpdate = false;
-        track.lostTime = 0.0f;
-        track.age = 1;
-        track.hits = 1;
-        m_tracks.push_back(track);
+        m_active = {};
+        m_hasActive = true;
+        m_active.id = m_nextTrackId++;
+        m_active.realDetection = det;
+        m_active.detection = det;
+        m_active.realAimPoint = det.getAimPoint(options.aimOffsetY);
+        m_active.aimPoint = m_active.realAimPoint;
+        m_active.velocityPxPerFrame = {};
+        m_active.lost = false;
+        m_active.freshDetection = true;
+        m_active.lowConfidenceUpdate = false;
+        m_active.missingFrames = 0;
+        m_active.age = 1;
+        m_active.hits = 1;
+        m_consecutiveMismatches = 0;
     }
 
-    TrackState* findTrack(int trackId) {
-        for (auto& track : m_tracks) {
-            if (track.id == trackId) return &track;
+    void applyDetection(const Detection& det, const TargetTrackerOptions& options) {
+        const int oldArea = std::max(100, m_active.realDetection.getArea());
+        const cv::Point2f newAim = det.getAimPoint(options.aimOffsetY);
+        const cv::Point2f rawDelta = newAim - m_active.aimPoint;
+        const float sizeFactor = clampFloat(10000.0f / static_cast<float>(oldArea), 1.0f, 3.0f);
+        const float smoothing = clampFloat(0.7f + (sizeFactor - 1.0f) * 0.1f, 0.7f, 0.9f);
+
+        m_active.velocityPxPerFrame =
+            m_active.velocityPxPerFrame * smoothing + rawDelta * (1.0f - smoothing);
+        m_active.realDetection = det;
+        m_active.detection = det;
+        m_active.realAimPoint = newAim;
+        m_active.aimPoint = newAim;
+        m_active.lost = false;
+        m_active.freshDetection = true;
+        m_active.lowConfidenceUpdate = det.confidence < options.confThreshold;
+        m_active.missingFrames = 0;
+        ++m_active.age;
+        ++m_active.hits;
+    }
+
+    std::optional<TargetObservation> ghostOrExpire() {
+        ++m_active.missingFrames;
+        if (m_active.missingFrames > 3) {
+            m_active = {};
+            m_hasActive = false;
+            return std::nullopt;
         }
-        return nullptr;
+
+        m_active.lost = true;
+        m_active.freshDetection = false;
+        m_active.lowConfidenceUpdate = false;
+        m_active.aimPoint =
+            m_active.realAimPoint + m_active.velocityPxPerFrame * static_cast<float>(m_active.missingFrames);
+        m_active.detection = m_active.realDetection;
+        m_active.detection.confidence =
+            m_active.realDetection.confidence *
+            std::max(0.0f, 1.0f - static_cast<float>(m_active.missingFrames) * 0.2f);
+        ++m_active.age;
+        return makeObservation(m_active, true, false);
     }
 
-    TrackState* chooseBestAvailableTrack(
-        float centerX,
-        float centerY,
-        const TargetTrackerOptions& options)
+    static TargetObservation makeObservation(
+        const TrackState& track,
+        bool lostHold,
+        bool suppressed)
     {
-        TrackState* best = nullptr;
-        float bestScore = -std::numeric_limits<float>::max();
-        for (auto& track : m_tracks) {
-            if (track.lost) continue;
-            if (track.detection.confidence < options.confThreshold) continue;
-
-            const float score = selectionScore(track.detection, centerX, centerY, options);
-            if (score > bestScore) {
-                bestScore = score;
-                best = &track;
-            }
-        }
-        return best;
-    }
-
-    void maybeSwitchActive(
-        float centerX,
-        float centerY,
-        const TargetTrackerOptions& options)
-    {
-        TrackState* active = findTrack(m_activeTrackId);
-        TrackState* challenger = chooseBestAvailableTrack(centerX, centerY, options);
-        if (!active || !challenger || challenger->id == active->id) return;
-
-        const float activeScore =
-            selectionScore(active->detection, centerX, centerY, options) + options.activeTrackBonus;
-        const float challengerScore = selectionScore(challenger->detection, centerX, centerY, options);
-        if (challengerScore > activeScore * (1.0f + options.switchMargin)) {
-            m_activeTrackId = challenger->id;
-        }
-    }
-
-    static TargetObservation makeObservation(const TrackState& track, bool lostHold) {
         TargetObservation observation;
         observation.trackId = track.id;
         observation.aimPoint = track.aimPoint;
         observation.detection = track.detection;
-        observation.freshDetection = track.freshDetection && !lostHold;
-        observation.lowConfidenceUpdate = track.lowConfidenceUpdate;
+        observation.freshDetection = track.freshDetection && !lostHold && !suppressed;
+        observation.lowConfidenceUpdate = track.lowConfidenceUpdate && !lostHold && !suppressed;
         observation.lostHold = lostHold;
+        observation.suppressed = suppressed;
         return observation;
     }
 
-    std::vector<TrackState> m_tracks;
+    TrackState m_active;
     bool m_hasActive = false;
-    bool m_lockoutUntilReset = false;
-    int m_activeTrackId = -1;
     int m_nextTrackId = 1;
+    int m_consecutiveMismatches = 0;
 };

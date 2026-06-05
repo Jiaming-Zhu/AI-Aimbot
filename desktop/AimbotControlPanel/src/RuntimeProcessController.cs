@@ -166,6 +166,12 @@ namespace AimbotControlPanel
             return stopped;
         }
 
+        public int StopForApplicationExit()
+        {
+            StopOwnedRuntime();
+            return StopAllRuntimeProcesses();
+        }
+
         public static string FormatStatus(RuntimeState state)
         {
             if (state == RuntimeState.Running) return UiText.RuntimeRunning;

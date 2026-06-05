@@ -4,7 +4,6 @@
 #include <vector>
 #include <optional>
 #include <string>
-#include <chrono>
 #include "Common.h"
 #include "KalmanTracker.h"
 #include "RobustTargetTracker.h"
@@ -44,7 +43,6 @@ private:
     void CleanupRenderTarget();
     
     // GUI drawing
-    void DrawMenu();
     void DrawESP();
 
     HWND m_hwnd;
@@ -59,10 +57,6 @@ private:
     KalmanTracker::TrackingState m_trackingState;
     float m_fps;
     
-    // Config status message
-    std::string m_configStatus;
-    std::chrono::steady_clock::time_point m_configStatusTime;
-
     // D3D11 Objects
     ID3D11Device* m_pd3dDevice = nullptr;
     ID3D11DeviceContext* m_pd3dDeviceContext = nullptr;

@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -18,6 +19,7 @@ namespace AimbotControlPanel
     {
         private readonly AppPaths _paths;
         private readonly RuntimeProcessController _runtimeController = new RuntimeProcessController();
+        private RuntimeExecutableInfo _runtimeCore;
         private AimbotConfig _config;
         private List<ModelInfo> _models;
         private string _activeTab = "core";
@@ -34,16 +36,20 @@ namespace AimbotControlPanel
         private TextBlock _modelStatus;
         private TextBlock _logStatus;
         private TextBlock _indicatorRuntime;
+        private TextBlock _indicatorCore;
         private TextBlock _indicatorControl;
         private TextBlock _indicatorMakcu;
         private TextBlock _indicatorModel;
         private TextBlock _indicatorOverlay;
         private TextBlock _indicatorConfig;
         private TextBlock _indicatorLog;
+        private Action<int> _pendingHotkeySetter;
+        private string _pendingHotkeyLabel;
 
         public MainWindow()
         {
             _paths = AppPaths.Resolve();
+            _runtimeCore = EmbeddedRuntime.ResolveRuntime(_paths);
             _config = ConfigStore.Load(_paths.RuntimeConfigPath);
             _models = ModelScanner.Scan(_paths.RepoRoot);
             _config.ModelPath = ModelScanner.ResolveDefaultModel(_paths.RepoRoot, _config.ModelPath);
@@ -59,6 +65,8 @@ namespace AimbotControlPanel
             FontFamily = new FontFamily("Segoe UI");
 
             BuildShell();
+            PreviewKeyDown += OnPreviewKeyDown;
+            PreviewMouseDown += OnPreviewMouseDown;
             _runtimePollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _runtimePollTimer.Tick += delegate
             {
@@ -301,7 +309,9 @@ namespace AimbotControlPanel
                 Toggle("要求游戏窗口在前台", "只有游戏窗口获得焦点时才允许瞄准", _config.RequireForeground, delegate(bool v) { _config.RequireForeground = v; })));
 
             stack.Children.Add(ControlGroup("目标参数",
-                Combo("激活按键", "按住该按键时才输出瞄准控制，松开后停止移动鼠标", HotkeyItems(), _config.AimbotHotkey, delegate(int v) { _config.AimbotHotkey = v; }),
+                HotkeyCapture("激活按键", "按住该按键时才输出瞄准控制，松开后停止移动鼠标", _config.AimbotHotkey, delegate(int v) { _config.AimbotHotkey = v; }),
+                Toggle("自动扳机", "按住扳机按键时启动跟踪，目标进入 deadzone 后按下左键", _config.AutoFireEnabled, delegate(bool v) { _config.AutoFireEnabled = v; }),
+                HotkeyCapture("扳机按键", "默认鼠标中键，按住后同时启动跟踪和自动左键", _config.AutoFireHotkey, delegate(int v) { _config.AutoFireHotkey = v; }),
                 Combo("目标选择方式", "多个目标同时出现时的优先级", TargetModeItems(), _config.TargetSelectionMode, delegate(int v) { _config.TargetSelectionMode = v; }),
                 Slider("瞄准点 Y 偏移", "0 = 顶部，0.5 = 中心，1 = 底部", _config.AimOffsetY, 0, 1, 0.05, "", delegate(double v) { _config.AimOffsetY = (float)v; }),
                 Slider("目标类别过滤", "限制可被锁定的目标类别", _config.TargetClassFilter, -1, 10, 1, "", delegate(double v) { _config.TargetClassFilter = (int)Math.Round(v); })));
@@ -324,7 +334,7 @@ namespace AimbotControlPanel
             var stack = ContentStack();
             stack.Children.Add(ControlGroup("高频控制输出",
                 Toggle("高频控制循环", "让鼠标输出独立于 YOLO 检测帧率", _config.ControlLoopEnabled, delegate(bool v) { _config.ControlLoopEnabled = v; }),
-                Slider("平滑度", "越低单步越长、吸附更快；越高单步越短、移动更丝滑", _config.AimSmoothness, 1, 100, 1, "", delegate(double v) { _config.AimSmoothness = (int)Math.Round(v); }),
+                Slider("平滑度", "0 = 纯 PID；越高路径步数越多、移动更丝滑", _config.AimSmoothness, 0, 100, 1, "", delegate(double v) { _config.AimSmoothness = (int)Math.Round(v); }),
                 Slider("最大启动误差", "目标太远时不直接强拉；0 表示关闭", _config.LockStartMaxErrorPx, 0, 640, 10, "px", delegate(double v) { _config.LockStartMaxErrorPx = (float)v; })));
 
             stack.Children.Add(ControlGroup("目标关联逻辑",
@@ -374,10 +384,8 @@ namespace AimbotControlPanel
                 Slider("导数截止频率", "导数平滑强度", _config.OneEuroDCutoff, 0.1, 10, 0.1, "", delegate(double v) { _config.OneEuroDCutoff = (float)v; })));
 
             stack.Children.Add(ControlGroup("贝塞尔鼠标轨迹",
-                Toggle("启用贝塞尔轨迹", "让鼠标移动更平滑", _config.BezierEnabled, delegate(bool v) { _config.BezierEnabled = v; }),
-                Slider("轨迹时长", "短周期轨迹规划时长", _config.BezierDurationMs, 5, 200, 1, "ms", delegate(double v) { _config.BezierDurationMs = (float)v; }),
+                Toggle("启用贝塞尔轨迹", "开启后路径会按曲线拆点；关闭则按直线拆点", _config.BezierEnabled, delegate(bool v) { _config.BezierEnabled = v; }),
                 Slider("曲线强度", "相对直线的偏移程度", _config.BezierCurveStrength, 0, 1, 0.01, "", delegate(double v) { _config.BezierCurveStrength = (float)v; }),
-                Slider("重规划阈值", "目标移动超过该值后重新规划", _config.BezierReplanThreshold, 1, 100, 1, "px", delegate(double v) { _config.BezierReplanThreshold = (float)v; }),
                 Toggle("调试控制日志", "记录目标、轨迹和鼠标输出细节", _config.DebugControlOutput, delegate(bool v) { _config.DebugControlOutput = v; }),
                 Toggle("性能分段日志", "按阶段记录每帧耗时", _config.DebugTimingOutput, delegate(bool v) { _config.DebugTimingOutput = v; })));
 
@@ -538,6 +546,7 @@ namespace AimbotControlPanel
             stack.Children.Add(PathLine("仓库", _paths.RepoRoot));
             stack.Children.Add(PathLine("配置", _paths.RuntimeConfigPath));
             stack.Children.Add(PathLine("运行端", _paths.RuntimeExePath));
+            stack.Children.Add(PathLine("核心版本", RuntimeStatusInspector.DescribeRuntimeCore(_runtimeCore).Text));
             stack.Children.Add(PathLine("内置运行核心缓存", _paths.RuntimeCacheDir));
             return card;
         }
@@ -616,7 +625,8 @@ namespace AimbotControlPanel
         private void StartRuntime()
         {
             SaveConfig();
-            var runtimeExePath = EmbeddedRuntime.ResolveRuntimeExecutable(_paths);
+            _runtimeCore = EmbeddedRuntime.ResolveRuntime(_paths);
+            var runtimeExePath = _runtimeCore.ExecutablePath;
             if (!File.Exists(runtimeExePath))
             {
                 MessageBox.Show(this, "找不到运行核心：" + runtimeExePath, "运行核心缺失", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -697,7 +707,7 @@ namespace AimbotControlPanel
             {
                 _runtimePollTimer.Stop();
             }
-            _runtimeController.StopOwnedRuntime();
+            _runtimeController.StopForApplicationExit();
             base.OnClosing(e);
         }
 
@@ -767,6 +777,171 @@ namespace AimbotControlPanel
                 UpdatePreviewAndStatus();
             };
             return card;
+        }
+
+        private UIElement HotkeyCapture(string label, string description, int value, Action<int> setter)
+        {
+            var waiting = _pendingHotkeySetter != null && _pendingHotkeyLabel == label;
+            var card = Card();
+            card.Margin = new Thickness(0, 0, 12, 12);
+            card.BorderBrush = waiting ? B("#fbbf24") : B("#27272a");
+            card.Background = waiting ? B("#171308") : B("#0b0b10");
+
+            var stack = new StackPanel();
+            card.Child = stack;
+
+            var header = new Grid();
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.Children.Add(LabelWithHelp(label, waiting ? "#fde68a" : "#d4d4d8", description));
+            var badge = MonoBadge(waiting ? "WAITING..." : HotkeyName(value),
+                waiting ? "#422006" : "#111827",
+                waiting ? "#fde68a" : "#93c5fd",
+                waiting ? "#f59e0b" : "#1d4ed8");
+            Grid.SetColumn(badge, 1);
+            header.Children.Add(badge);
+            stack.Children.Add(header);
+
+            if (!string.IsNullOrEmpty(description))
+            {
+                stack.Children.Add(Description(description));
+            }
+
+            var row = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+            var setButton = Button(waiting ? "等待输入..." : "设置", waiting ? "#422006" : "#082f49", waiting ? "#fde68a" : "#7dd3fc", delegate
+            {
+                BeginHotkeyCapture(label, setter);
+            });
+            setButton.Margin = new Thickness(0, 0, 8, 8);
+            row.Children.Add(setButton);
+
+            var clearButton = Button("清除", "#171717", "#a1a1aa", delegate
+            {
+                ClearHotkeyCapture();
+                setter(0);
+                MarkDirty();
+                BuildActiveTab();
+                BuildTelemetry();
+                UpdatePreviewAndStatus();
+            });
+            clearButton.Margin = new Thickness(0, 0, 8, 8);
+            row.Children.Add(clearButton);
+            stack.Children.Add(row);
+            return card;
+        }
+
+        private void BeginHotkeyCapture(string label, Action<int> setter)
+        {
+            _pendingHotkeyLabel = label;
+            _pendingHotkeySetter = setter;
+            Focus();
+            BuildActiveTab();
+        }
+
+        private void ClearHotkeyCapture()
+        {
+            _pendingHotkeyLabel = null;
+            _pendingHotkeySetter = null;
+        }
+
+        private void CompleteHotkeyCapture(int vkCode)
+        {
+            var setter = _pendingHotkeySetter;
+            if (setter == null)
+            {
+                return;
+            }
+
+            ClearHotkeyCapture();
+            setter(vkCode);
+            MarkDirty();
+            BuildActiveTab();
+            BuildTelemetry();
+            UpdatePreviewAndStatus();
+        }
+
+        private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (_pendingHotkeySetter == null)
+            {
+                return;
+            }
+
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (key == Key.ImeProcessed)
+            {
+                key = e.ImeProcessedKey;
+            }
+
+            if (key == Key.Escape)
+            {
+                ClearHotkeyCapture();
+                BuildActiveTab();
+                e.Handled = true;
+                return;
+            }
+
+            var vkCode = KeyInterop.VirtualKeyFromKey(key);
+            if (vkCode != 0)
+            {
+                CompleteHotkeyCapture(vkCode);
+                e.Handled = true;
+            }
+        }
+
+        private void OnPreviewMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (_pendingHotkeySetter == null)
+            {
+                return;
+            }
+
+            if (IsInsideButton(e.OriginalSource as DependencyObject))
+            {
+                return;
+            }
+
+            var vkCode = VirtualKeyFromMouseButton(e.ChangedButton);
+            if (vkCode != 0)
+            {
+                CompleteHotkeyCapture(vkCode);
+                e.Handled = true;
+            }
+        }
+
+        private static bool IsInsideButton(DependencyObject source)
+        {
+            while (source != null)
+            {
+                if (source is System.Windows.Controls.Button)
+                {
+                    return true;
+                }
+
+                try
+                {
+                    source = VisualTreeHelper.GetParent(source);
+                }
+                catch (InvalidOperationException)
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        private static int VirtualKeyFromMouseButton(MouseButton button)
+        {
+            switch (button)
+            {
+                case MouseButton.Left: return 0x01;
+                case MouseButton.Right: return 0x02;
+                case MouseButton.Middle: return 0x04;
+                case MouseButton.XButton1: return 0x05;
+                case MouseButton.XButton2: return 0x06;
+                default: return 0;
+            }
         }
 
         private UIElement Slider(string label, string description, double value, double min, double max, double step, string unit, Action<double> setter)
@@ -1009,6 +1184,36 @@ namespace AimbotControlPanel
                 new KeyValuePair<int, string>(0x02, "右键"),
                 new KeyValuePair<int, string>(0x01, "左键")
             };
+        }
+
+        private static string HotkeyName(int vkCode)
+        {
+            if (vkCode == 0) return "禁用";
+            if (vkCode >= 0x30 && vkCode <= 0x39) return ((char)vkCode).ToString();
+            if (vkCode >= 0x41 && vkCode <= 0x5A) return ((char)vkCode).ToString();
+            if (vkCode >= 0x70 && vkCode <= 0x87) return "F" + (vkCode - 0x6F).ToString();
+
+            switch (vkCode)
+            {
+                case 0x01: return "左键";
+                case 0x02: return "右键";
+                case 0x04: return "鼠标中键";
+                case 0x05: return "鼠标侧键4";
+                case 0x06: return "鼠标侧键5";
+                case 0x08: return "Backspace";
+                case 0x09: return "Tab";
+                case 0x0D: return "Enter";
+                case 0x10: return "Shift";
+                case 0x11: return "Ctrl";
+                case 0x12: return "Alt";
+                case 0x14: return "CapsLock";
+                case 0x20: return "Space";
+                case 0x25: return "Left";
+                case 0x26: return "Up";
+                case 0x27: return "Right";
+                case 0x28: return "Down";
+                default: return "VK 0x" + vkCode.ToString("X2");
+            }
         }
 
         private static List<KeyValuePair<int, string>> TargetModeItems()
@@ -1265,6 +1470,7 @@ namespace AimbotControlPanel
             border.Child = row;
 
             row.Children.Add(StatusIndicator("后台", out _indicatorRuntime));
+            row.Children.Add(StatusIndicator("核心", out _indicatorCore));
             row.Children.Add(StatusIndicator("控制", out _indicatorControl));
             row.Children.Add(StatusIndicator("MAKCU", out _indicatorMakcu));
             row.Children.Add(StatusIndicator("模型", out _indicatorModel));
@@ -1345,7 +1551,11 @@ namespace AimbotControlPanel
                 Cursor = Cursors.Hand
             };
             ApplyButtonTemplate(button);
-            button.Click += delegate { click(); };
+            button.Click += delegate
+            {
+                ClearHotkeyCapture();
+                click();
+            };
             return button;
         }
 
@@ -1424,6 +1634,8 @@ namespace AimbotControlPanel
         {
             var runtimeRunning = IsRuntimeRunning();
             SetIndicator(_indicatorRuntime, RuntimeProcessController.FormatStatus(_runtimeController.State), runtimeRunning ? "#34d399" : "#71717a");
+            var core = RuntimeStatusInspector.DescribeRuntimeCore(_runtimeCore);
+            SetIndicator(_indicatorCore, core.Text, core.Color);
             SetIndicator(_indicatorControl, ControlOutputSummary(), _config.ControlBackend == 1 ? "#22d3ee" : "#a1a1aa");
 
             var makcu = RuntimeStatusInspector.DescribeMakcu(_config, _runtimeController.State, CurrentRuntimeLogPath());
