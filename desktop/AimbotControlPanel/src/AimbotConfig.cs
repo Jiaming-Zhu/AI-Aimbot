@@ -172,7 +172,7 @@ namespace AimbotControlPanel
                 DetectionRangePx = 640,
                 VsyncEnabled = true,
                 ToggleMenuKey = 0x50,
-                ToggleAimbotKey = 0x4F
+                ToggleAimbotKey = 0
             };
         }
 

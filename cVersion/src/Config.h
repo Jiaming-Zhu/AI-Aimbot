@@ -130,7 +130,7 @@ struct GlobalConfig {
     // ==================== Keybinds ====================
     // (Virtual Key Codes)
     int toggle_menu_key = 0x50;     // 'P' key to toggle menu
-    int toggle_aimbot_key = 0x4F;   // 'O' key to toggle aimbot
+    int toggle_aimbot_key = 0;      // Disabled by default so aimbot stays enabled
     
     // ==================== Performance Settings ====================
     bool vsync_enabled = true;      // VSync
